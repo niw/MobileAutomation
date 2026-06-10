@@ -19,6 +19,13 @@
 
 #define ABS_MOUSE_LOGICAL_MAX 16383
 
+#if ENABLE_ABSOLUTE_MOUSE
+// The absolute mouse interface carries two reports: position/buttons and
+// scroll. Scroll is split off so it never re-asserts the absolute position.
+#define REPORT_ID_ABS_MOUSE_POINTER 1
+#define REPORT_ID_ABS_MOUSE_SCROLL 2
+#endif
+
 #if ENABLE_BRAILLE
 #define REPORT_ID_BRAILLE 3
 
@@ -59,7 +66,10 @@ static uint8_t abs_mouse_x_msb;
 static uint8_t abs_mouse_y_msb;
 static int8_t abs_mouse_wheel;
 static int8_t abs_mouse_pan;
-static bool abs_mouse_dirty;
+// Position/buttons and scroll report separately (Report ID 1 and 2), so each
+// has its own dirty flag.
+static bool abs_mouse_pointer_dirty;
+static bool abs_mouse_scroll_dirty;
 #endif
 
 typedef enum {
@@ -337,7 +347,7 @@ static void handle_midi_message(uint8_t status, uint8_t d1, uint8_t d2)
             }
             // Report the button transition together with the current absolute
             // position so iOS sees the press at the cursor it already tracks.
-            abs_mouse_dirty = true;
+            abs_mouse_pointer_dirty = true;
             return;
         }
         if (!cc) {
@@ -364,16 +374,16 @@ static void handle_midi_message(uint8_t status, uint8_t d1, uint8_t d2)
                 v = ABS_MOUSE_LOGICAL_MAX;
             }
             abs_mouse_y = v;
-            abs_mouse_dirty = true;
+            abs_mouse_pointer_dirty = true;
             return;
         }
         case 0x05:
             abs_mouse_wheel = clamp_int8((int)abs_mouse_wheel + ((int)d2 - 64));
-            abs_mouse_dirty = true;
+            abs_mouse_scroll_dirty = true;
             return;
         case 0x06:
             abs_mouse_pan = clamp_int8((int)abs_mouse_pan + ((int)d2 - 64));
-            abs_mouse_dirty = true;
+            abs_mouse_scroll_dirty = true;
             return;
         }
         return;
@@ -427,7 +437,7 @@ static bool any_output_dirty(void)
         || mouse_dirty
 #endif
 #if ENABLE_ABSOLUTE_MOUSE
-        || abs_mouse_dirty
+        || abs_mouse_pointer_dirty || abs_mouse_scroll_dirty
 #endif
 #if ENABLE_BRAILLE
         || braille_input_dirty
@@ -519,19 +529,27 @@ static void hid_task(void)
 #endif
 
 #if ENABLE_ABSOLUTE_MOUSE
-    if (abs_mouse_dirty && tud_hid_n_ready(HID_INSTANCE_ABS_MOUSE)) {
-        uint8_t buf[7];
+    // Position/buttons and scroll are distinct reports sharing one endpoint,
+    // so send at most one per call; the next loop iteration flushes the other.
+    if (abs_mouse_pointer_dirty && tud_hid_n_ready(HID_INSTANCE_ABS_MOUSE)) {
+        uint8_t buf[5];
         buf[0] = abs_mouse_buttons;
         buf[1] = (uint8_t)(abs_mouse_x & 0xFF);
         buf[2] = (uint8_t)((abs_mouse_x >> 8) & 0xFF);
         buf[3] = (uint8_t)(abs_mouse_y & 0xFF);
         buf[4] = (uint8_t)((abs_mouse_y >> 8) & 0xFF);
-        buf[5] = (uint8_t)abs_mouse_wheel;
-        buf[6] = (uint8_t)abs_mouse_pan;
-        tud_hid_n_report(HID_INSTANCE_ABS_MOUSE, 0, buf, sizeof(buf));
+        tud_hid_n_report(HID_INSTANCE_ABS_MOUSE, REPORT_ID_ABS_MOUSE_POINTER,
+            buf, sizeof(buf));
+        abs_mouse_pointer_dirty = false;
+    } else if (abs_mouse_scroll_dirty && tud_hid_n_ready(HID_INSTANCE_ABS_MOUSE)) {
+        uint8_t buf[2];
+        buf[0] = (uint8_t)abs_mouse_wheel;
+        buf[1] = (uint8_t)abs_mouse_pan;
+        tud_hid_n_report(HID_INSTANCE_ABS_MOUSE, REPORT_ID_ABS_MOUSE_SCROLL,
+            buf, sizeof(buf));
         abs_mouse_wheel = 0;
         abs_mouse_pan = 0;
-        abs_mouse_dirty = false;
+        abs_mouse_scroll_dirty = false;
     }
 #endif
 

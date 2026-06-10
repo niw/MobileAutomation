@@ -56,11 +56,21 @@ uint8_t const desc_mouse_report[] = { TUD_HID_REPORT_DESC_MOUSE() };
 //
 // clang-format reflows comma-separated byte initializers, so the report
 // descriptors below are aligned by hand and fenced with clang-format off/on.
+// Two Report IDs share this one Mouse interface:
+//   Report ID 1 — buttons + absolute X/Y (move and click)
+//   Report ID 2 — wheel + AC Pan only (scroll)
+// Keeping scroll in its own report means a scroll packet carries no absolute
+// position. The previous single combined report re-asserted X/Y on every
+// scroll, which iOS appears to treat as a cursor reposition and drop the
+// wheel delta; splitting the reports keeps wheel/pan free of position.
 // clang-format off
 uint8_t const desc_abs_mouse_report[] = {
     0x05, 0x01,        // Usage Page (Generic Desktop)
     0x09, 0x02,        // Usage (Mouse)
     0xA1, 0x01,        // Collection (Application)
+
+    // Report ID 1: buttons + absolute X/Y.
+    0x85, 0x01,        //   Report ID (1)
     0x09, 0x01,        //   Usage (Pointer)
     0xA1, 0x00,        //   Collection (Physical)
 
@@ -88,7 +98,14 @@ uint8_t const desc_abs_mouse_report[] = {
     0x09, 0x31,        //     Usage (Y)
     0x81, 0x02,        //     Input (Data, Var, Abs)
 
-    // Wheel + horizontal pan (relative deltas, same as the relative mouse).
+    0xC0,              //   End Collection
+
+    // Report ID 2: wheel + horizontal pan (relative deltas, no position).
+    0x85, 0x02,        //   Report ID (2)
+    0x09, 0x01,        //   Usage (Pointer)
+    0xA1, 0x00,        //   Collection (Physical)
+
+    0x05, 0x01,        //     Usage Page (Generic Desktop)
     0x09, 0x38,        //     Usage (Wheel)
     0x15, 0x81,        //     Logical Minimum (-127)
     0x25, 0x7F,        //     Logical Maximum (127)

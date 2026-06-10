@@ -41,8 +41,8 @@ enum Configuration {
     enum Defaults {
         static let provider: AgentProvider = .anthropic
         static let promptProfile: PromptProfile = .detailed
-        static let anthropicModel = "claude-opus-4-8"
-        static let openaiModel = "gpt-5"
+        static let anthropicModel = "claude-sonnet-4-6"
+        static let openaiModel = "gpt-5.4"
         static let agentMaxSteps = 30
         static let agentMaxTokens = 4096
     }

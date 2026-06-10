@@ -8,8 +8,6 @@
 import Foundation
 
 public enum OpenAIClientError: Error, Sendable {
-    case nonHTTPResponse
-    case httpStatus(code: Int, body: String)
     case malformedFunctionArguments(String)
 }
 
@@ -27,19 +25,22 @@ public enum OpenAIClientError: Error, Sendable {
 public struct OpenAIClient: AgentClient {
     public var apiKey: String
     public var endpoint: URL
-    public var urlSession: URLSession
     public var organization: String?
+    public var urlSession: URLSession
+    public var maxRetries: Int
 
     public init(
         apiKey: String,
         endpoint: URL = URL(string: "https://api.openai.com/v1/responses")!,
         urlSession: URLSession = .shared,
-        organization: String? = nil
+        organization: String? = nil,
+        maxRetries: Int = 3
     ) {
         self.apiKey = apiKey
         self.endpoint = endpoint
-        self.urlSession = urlSession
         self.organization = organization
+        self.urlSession = urlSession
+        self.maxRetries = maxRetries
     }
 
     public func complete(
@@ -65,20 +66,11 @@ public struct OpenAIClient: AgentClient {
             request.setValue(organization, forHTTPHeaderField: "OpenAI-Organization")
         }
 
-        let encoder = JSONEncoder()
-        request.httpBody = try encoder.encode(body)
-
-        let (data, response) = try await urlSession.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw OpenAIClientError.nonHTTPResponse
-        }
-        guard (200 ..< 300).contains(http.statusCode) else {
-            let text = String(data: data, encoding: .utf8) ?? ""
-            throw OpenAIClientError.httpStatus(code: http.statusCode, body: text)
-        }
-
-        let decoder = JSONDecoder()
-        let decoded = try decoder.decode(ResponseBody.self, from: data)
+        let decoded: ResponseBody = try await urlSession.data(
+            for: body,
+            using: request,
+            maxRetries: maxRetries
+        )
         return try Self.fromAPIResponse(decoded)
     }
 

@@ -7,29 +7,27 @@
 
 import Foundation
 
-public enum AnthropicClientError: Error, Sendable {
-    case nonHTTPResponse
-    case httpStatus(code: Int, body: String)
-}
-
 /// `AgentClient` implementation that talks to the Anthropic Messages API
 /// over plain `URLSession`. No third-party SDK dependency.
 public struct AnthropicClient: AgentClient {
     public var apiKey: String
     public var endpoint: URL
-    public var urlSession: URLSession
     public var anthropicVersion: String
+    public var urlSession: URLSession
+    public var maxRetries: Int
 
     public init(
         apiKey: String,
         endpoint: URL = URL(string: "https://api.anthropic.com/v1/messages")!,
         urlSession: URLSession = .shared,
-        anthropicVersion: String = "2023-06-01"
+        anthropicVersion: String = "2023-06-01",
+        maxRetries: Int = 3
     ) {
         self.apiKey = apiKey
         self.endpoint = endpoint
-        self.urlSession = urlSession
         self.anthropicVersion = anthropicVersion
+        self.urlSession = urlSession
+        self.maxRetries = maxRetries
     }
 
     public func complete(
@@ -53,20 +51,11 @@ public struct AnthropicClient: AgentClient {
         request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         request.setValue(anthropicVersion, forHTTPHeaderField: "anthropic-version")
 
-        let encoder = JSONEncoder()
-        request.httpBody = try encoder.encode(body)
-
-        let (data, response) = try await urlSession.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw AnthropicClientError.nonHTTPResponse
-        }
-        guard (200 ..< 300).contains(http.statusCode) else {
-            let text = String(data: data, encoding: .utf8) ?? ""
-            throw AnthropicClientError.httpStatus(code: http.statusCode, body: text)
-        }
-
-        let decoder = JSONDecoder()
-        let decoded = try decoder.decode(ResponseBody.self, from: data)
+        let decoded: ResponseBody = try await urlSession.data(
+            for: body,
+            using: request,
+            maxRetries: maxRetries
+        )
         return Self.fromAPIResponse(decoded)
     }
 

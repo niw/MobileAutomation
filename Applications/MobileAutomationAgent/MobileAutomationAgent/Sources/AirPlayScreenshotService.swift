@@ -13,8 +13,6 @@ import UIKit
 struct AirPlayCapture {
     var pngData: Data
     var imageSize: CGSize
-    var sourceSize: CGSize
-    var scale: CGFloat
 }
 
 @MainActor
@@ -110,7 +108,6 @@ final class AirPlayScreenshotService: AirPlayScreenshotServiceProtocol {
             try? await Task.sleep(for: settle)
         }
         let receiver = receiver
-        let source = sourceSize
         return await Task.detached {
             guard let original = receiver.capture() else {
                 return nil
@@ -136,9 +133,7 @@ final class AirPlayScreenshotService: AirPlayScreenshotServiceProtocol {
             }
             return AirPlayCapture(
                 pngData: png,
-                imageSize: scaled.size,
-                sourceSize: source,
-                scale: scale
+                imageSize: scaled.size
             )
         }.value
     }

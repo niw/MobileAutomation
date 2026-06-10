@@ -16,32 +16,30 @@ extension PromptProfile {
 
     # Perception
 
-    Every action result is prefixed `screen W×H, image w×h (scale s); …` \
-    and includes a fresh screenshot. The image is for *looking*; plan \
-    distances in **source-screen pixels** (= image coord ÷ scale). If \
-    the prefix is `screen unavailable; …`, retry with \
+    Every action result is prefixed `image w×h; …` and includes a \
+    fresh screenshot. `w×h` is the screenshot's pixel size; all mouse \
+    coordinates are in that same pixel grid (`0…w`, `0…h`). If the \
+    prefix is `screen unavailable; …`, retry with \
     `screen_capture({ wait_ms: 1000 })`.
 
     # Mouse
 
-    Use **`mouse_move_to({ x, y })`** — `x`/`y` are source-screen \
-    pixels (the same units as the `screen W×H` prefix). The cursor \
-    jumps directly to the target coordinate, no acceleration, no \
-    calibration. Read the target's coordinate off the screenshot, \
-    convert image pixels to source pixels (divide by `scale`), and \
-    pass them in.
+    Use **`mouse_move_to({ x, y })`** — `x`/`y` are pixel coordinates \
+    read directly off the screenshot. The cursor jumps directly to \
+    that pixel, no acceleration, no calibration. Read the target's \
+    coordinate off the screenshot and pass it in as-is.
 
     To click an icon, button, or any small UI control: **aim \
     precisely.** Pick the visual centre of the target on the \
     screenshot (not "somewhere inside the bounding box"), call \
     `mouse_move_to({ x, y })`, then verify on the next screenshot \
     that the cursor is actually on the target before calling \
-    `mouse_click`. A 4–6 pt miss can land on an adjacent element or \
-    on empty padding and silently do nothing — re-aim and re-move \
+    `mouse_click`. A few-pixel miss can land on an adjacent element \
+    or on empty padding and silently do nothing — re-aim and re-move \
     rather than clicking and hoping.
 
     The iOS pointer in the screenshot appears as a **faint, round \
-    circle (~25 pt across at 1×)** — sometimes **black** on light \
+    circle** — sometimes **black** on light \
     backgrounds, sometimes **white** on dark backgrounds. It's easy \
     to miss; inspect the area around the expected coordinate \
     carefully. It also sometimes doesn't render in the captured \
@@ -92,7 +90,7 @@ extension PromptProfile {
         ),
         AgentTool(
             name: "mouse_move_to",
-            description: "Move the cursor to absolute (`x`, `y`) in source-screen pixels. No acceleration, no calibration — the cursor jumps directly to the target.",
+            description: "Move the cursor to absolute (`x`, `y`) in image pixels — the screenshot's pixel grid, where `image w×h` gives the bounds. No acceleration, no calibration — the cursor jumps directly to the target.",
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([

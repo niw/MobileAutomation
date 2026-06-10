@@ -48,7 +48,7 @@ enum TurnEntry: Identifiable {
 
 typealias ScreenCapture = @Sendable (Duration) async -> AirPlayCapture?
 
-typealias SourceSizeProvider = @Sendable () async -> CGSize
+typealias ImageSizeProvider = @Sendable () async -> CGSize
 
 @MainActor
 protocol AgentServiceProtocol: AnyObject, Observable {
@@ -171,7 +171,7 @@ final class AgentService: AgentServiceProtocol {
     private let screenCapture: ScreenCapture
 
     @ObservationIgnored
-    private let sourceSize: SourceSizeProvider
+    private let imageSize: ImageSizeProvider
 
     @ObservationIgnored
     private var client: Client?
@@ -188,9 +188,9 @@ final class AgentService: AgentServiceProtocol {
     @ObservationIgnored
     private let liveActivity = LiveActivityManager()
 
-    init(screenCapture: @escaping ScreenCapture, sourceSize: @escaping SourceSizeProvider) {
+    init(screenCapture: @escaping ScreenCapture, imageSize: @escaping ImageSizeProvider) {
         self.screenCapture = screenCapture
-        self.sourceSize = sourceSize
+        self.imageSize = imageSize
     }
 
     func connect() {
@@ -299,7 +299,7 @@ final class AgentService: AgentServiceProtocol {
         let dispatcher = AgentToolDispatcher(
             client: client,
             screenCapture: screenCapture,
-            sourceSize: sourceSize,
+            imageSize: imageSize,
             ledBlinker: blinker
         )
         let events = runner.run(goal: trimmedGoal, dispatcher: dispatcher)
@@ -426,16 +426,16 @@ final class PreviewAgentService: AgentServiceProtocol {
     static var sampleTranscript: [TurnEntry] {
         [
             .userGoal(id: 1, text: "Open Settings and toggle Wi-Fi."),
-            .assistantText(id: 2, text: "Cursor is near the centre. Moving to the Settings icon at (200, 800)."),
+            .assistantText(id: 2, text: "Moving to the Settings icon at (100, 400)."),
             .toolUse(
                 id: 3, useId: "tu_1",
-                name: "mouse_move",
-                input: .object(["dx": .int(-440), "dy": .int(-590)])
+                name: "mouse_move_to",
+                input: .object(["x": .int(100), "y": .int(400)])
             ),
             .toolResult(
                 id: 4, useId: "tu_1",
-                name: "mouse_move",
-                content: "screen 1284×2778, image 642×1389 (scale 0.5); moved (-440, -590)",
+                name: "mouse_move_to",
+                content: "image 642×1389; moved to (100, 400)",
                 isError: false,
                 image: nil
             ),
@@ -447,7 +447,7 @@ final class PreviewAgentService: AgentServiceProtocol {
             .toolResult(
                 id: 6, useId: "tu_2",
                 name: "mouse_click",
-                content: "screen 1284×2778, image 642×1389 (scale 0.5); clicked left",
+                content: "image 642×1389; clicked left",
                 isError: false,
                 image: nil
             ),

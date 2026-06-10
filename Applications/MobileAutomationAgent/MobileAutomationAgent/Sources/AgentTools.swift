@@ -13,7 +13,7 @@ import MobileAutomationSupport
 struct AgentToolDispatcher: ToolDispatcher {
     var client: Client
     var screenCapture: ScreenCapture
-    var sourceSize: SourceSizeProvider
+    var imageSize: ImageSizeProvider
     var ledBlinker: LEDBlinker
 
     /// Delay after sending an action before taking the post-action screenshot,
@@ -33,10 +33,14 @@ struct AgentToolDispatcher: ToolDispatcher {
             guard let x = input["x"]?.intValue, let y = input["y"]?.intValue else {
                 return .error("missing `x` and `y`")
             }
-            let size = await sourceSize()
+            let size = await imageSize()
             guard size.width > 0, size.height > 0 else {
-                return .error("source size unavailable; start AirPlay mirroring first")
+                return .error("image size unavailable; start AirPlay mirroring first")
             }
+            // `x`/`y` are image pixels (the screenshot's grid). The absolute
+            // mouse range maps `0…max` across the full screen on each axis,
+            // so normalizing against the image size lands the cursor on the
+            // same pixel the agent read off the screenshot.
             let max = Double(absoluteMouseLogicalMax)
             let lx = Int((Double(x) / Double(size.width) * max).rounded())
             let ly = Int((Double(y) / Double(size.height) * max).rounded())
@@ -155,23 +159,12 @@ struct AgentToolDispatcher: ToolDispatcher {
         guard let capture else {
             return .ok("screen unavailable; \(action)")
         }
-        let sw = Int(capture.sourceSize.width.rounded())
-        let sh = Int(capture.sourceSize.height.rounded())
         let iw = Int(capture.imageSize.width.rounded())
         let ih = Int(capture.imageSize.height.rounded())
-        let scaleString = AgentToolDispatcher.formatScale(capture.scale)
-        let prefix = "screen \(sw)×\(sh), image \(iw)×\(ih) (scale \(scaleString))"
+        let prefix = "image \(iw)×\(ih)"
         print("[ScreenCapture] action=\(action) bytes=\(capture.pngData.count) hash=\(capture.pngData.hashValue)")
         let image = ToolOutputImage(data: capture.pngData, mediaType: "image/png")
         return .ok("\(prefix); \(action)", image: image)
-    }
-
-    private static func formatScale(_ scale: CGFloat) -> String {
-        let rounded = (scale * 100).rounded() / 100
-        if rounded == rounded.rounded() {
-            return String(format: "%.0f", rounded)
-        }
-        return String(format: "%g", rounded)
     }
 
     private func parseModifiers(_ input: JSONValue?) -> KeyboardModifier {

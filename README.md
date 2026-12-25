@@ -3,16 +3,6 @@ Mobile Automation
 
 An experimental project to run agent automation on iOS devices.
 
-<div align="center">
-  <a href="https://www.youtube.com/watch?v=4PN9FoEkbC4">
-    <img src="Resources/Demo.gif" alt="Mobile Automation Demo">
-  </a>
-  <p>
-    The agent automatically opens Safari and searches for "cat".<br>
-    Tap to open the original YouTube video.
-  </p>
-</div>
-
 
 Overview
 --------
@@ -159,7 +149,7 @@ destination whose name contains `pico` and prints it to standard error.
 ```bash
 cd Packages/MobileAutomationSupport
 
-# Type ASCII text.
+# Type letters, digits, spaces, tabs, newlines and , . - /
 swift run mobile-automation type "hello world"
 
 # Press a HID Usage ID (0x28 = Enter).
@@ -203,12 +193,31 @@ it on the device that is connected to the Pico controller.
    → Touch → AssistiveTouch** so the agent's mouse actions drive an
    on-screen pointer.
 2. Open **Settings** and provide an API key for your chosen model provider
-   (Anthropic or OpenAI), or select the on-device Foundation Model.
+   (Anthropic or OpenAI), or select the on-device Foundation Model. The
+   Foundation Model does not receive screenshots.
 3. Connect to the Pico controller from the **Device** section.
 4. Tap **Start** in the **Screen** section and allow sharing the entire
    screen so the agent can see it.
 5. Enter a goal (e.g. "Open Settings and toggle Wi-Fi.") and tap **Run**.
 6. Follow progress in the transcript; tap **Stop** to end the run.
+
+With Anthropic or OpenAI, screenshots of the entire screen are sent to the
+provider during a run. To start faster, the app also sends the system prompt
+and tool definitions before you tap **Run**, which costs a small amount.
+
+These options in **Settings** trade speed against accuracy and cost:
+
+- **Reasoning Effort** — `Low` is the default and the fastest. Raise it if the
+  agent makes mistakes. Choose `Model Default` for a model that does not
+  support this setting.
+- **Fast Mode** — faster responses at a higher price. Off by default. It is
+  shown for OpenAI, and for the Anthropic models that support it.
+
+
+Acknowledgements
+----------------
+
+The agent loop is inspired by [opendive](https://github.com/elreco/opendive).
 
 
 License

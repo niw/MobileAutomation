@@ -314,6 +314,8 @@ final class MainService: MainServiceProtocol {
             }
         case .typeText:
             try await client.type(command.text)
+        case .toggleSoftwareKeyboard:
+            try await client.tapEjectKey()
         case .moveMouse:
             try await client.moveMouse(dx: command.dx, dy: command.dy)
         case .scrollMouse:

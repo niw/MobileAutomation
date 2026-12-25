@@ -26,6 +26,8 @@ struct CommandEditorView: View {
                 TapKeyEditorView(initial: initial, onCommit: commit)
             case .typeText:
                 TypeTextEditorView(initial: initial, onCommit: commit)
+            case .toggleSoftwareKeyboard:
+                ToggleSoftwareKeyboardEditorView(initial: initial, onCommit: commit)
             case .moveMouse:
                 MoveScrollEditorView(kind: .moveMouse, initial: initial, onCommit: commit)
             case .scrollMouse:

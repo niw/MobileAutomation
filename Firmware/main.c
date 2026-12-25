@@ -19,6 +19,13 @@
 
 #define ABS_MOUSE_LOGICAL_MAX 16383
 
+#if ENABLE_KEYBOARD
+#define REPORT_ID_KEYBOARD 1
+#define REPORT_ID_CONSUMER 2
+
+#define CONSUMER_EJECT 0x01
+#endif
+
 #if ENABLE_ABSOLUTE_MOUSE
 // The absolute mouse interface carries two reports: position/buttons and
 // scroll. Scroll is split off so it never re-asserts the absolute position.
@@ -38,6 +45,8 @@
 static uint8_t kbd_modifiers;
 static uint8_t kbd_keys[6];
 static bool kbd_dirty;
+static bool eject_pressed;
+static bool eject_dirty;
 #endif
 
 #if ENABLE_MOUSE
@@ -289,6 +298,11 @@ static void handle_midi_message(uint8_t status, uint8_t d1, uint8_t d2)
             kbd_dirty = true;
             return;
         }
+        if (cc && d1 == 2) {
+            eject_pressed = d2 >= 64;
+            eject_dirty = true;
+            return;
+        }
         return;
     }
 #endif
@@ -431,7 +445,7 @@ static bool any_output_dirty(void)
 {
     return false
 #if ENABLE_KEYBOARD
-        || kbd_dirty
+        || kbd_dirty || eject_dirty
 #endif
 #if ENABLE_MOUSE
         || mouse_dirty
@@ -503,6 +517,8 @@ static void braille_to_midi_task(void)
 static void hid_task(void)
 {
 #if ENABLE_KEYBOARD
+    // Keyboard and consumer reports share one endpoint, so send at most one
+    // per call.
     if (kbd_dirty && tud_hid_n_ready(HID_INSTANCE_KEYBOARD)) {
         uint8_t kc[6] = { 0 };
         int j = 0;
@@ -511,8 +527,14 @@ static void hid_task(void)
                 kc[j++] = kbd_keys[i];
             }
         }
-        tud_hid_n_keyboard_report(HID_INSTANCE_KEYBOARD, 0, kbd_modifiers, kc);
+        tud_hid_n_keyboard_report(HID_INSTANCE_KEYBOARD, REPORT_ID_KEYBOARD,
+            kbd_modifiers, kc);
         kbd_dirty = false;
+    } else if (eject_dirty && tud_hid_n_ready(HID_INSTANCE_KEYBOARD)) {
+        uint8_t buf[1] = { eject_pressed ? CONSUMER_EJECT : 0x00 };
+        tud_hid_n_report(HID_INSTANCE_KEYBOARD, REPORT_ID_CONSUMER, buf,
+            sizeof(buf));
+        eject_dirty = false;
     }
 #endif
 

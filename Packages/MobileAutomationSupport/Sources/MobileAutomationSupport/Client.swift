@@ -315,6 +315,22 @@ public final class Client: Sendable {
         try sendBytes([midiCC | chKeyboard, 0x01, mask.rawValue & 0x7F])
     }
 
+    public func setEjectKey(pressed: Bool) throws {
+        try sendBytes([midiCC | chKeyboard, 0x02, pressed ? 0x7F : 0x00])
+    }
+
+    /// Tap the Eject key, which toggles the iOS software keyboard while a
+    /// hardware keyboard is connected. The key is released even when the
+    /// task is cancelled during the hold.
+    public func tapEjectKey(
+        holdDuration: Duration = .milliseconds(50)
+    ) async throws {
+        try setEjectKey(pressed: true)
+        try? await Task.sleep(for: holdDuration)
+        try setEjectKey(pressed: false)
+        try Task.checkCancellation()
+    }
+
     public func type(
         _ text: String,
         perKeyDelay: Duration = .milliseconds(60)

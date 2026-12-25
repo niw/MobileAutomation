@@ -88,6 +88,18 @@ enabled):
 | 3       | Braille        |
 | 15      | System         |
 
+On the keyboard channel, notes are HID Usage IDs and two CCs carry the rest:
+
+| CC   | Meaning                                                  |
+|-----:|----------------------------------------------------------|
+| 0x01 | Modifier bitmask                                         |
+| 0x02 | Eject key: `127` presses it and `0` releases it          |
+
+iOS hides the software keyboard while a hardware keyboard is connected.
+Pressing Eject toggles it. Any later key press on the HID keyboard hides it
+again, so press Eject after typing. iOS ignores Eject while no text field is
+focused.
+
 Each mouse channel is self-contained: clicks arrive as Note On/Off and
 movement as CC, so the relative (ch 1) and absolute (ch 2) interfaces each
 report their own buttons and position with no cross-routing. The host sends

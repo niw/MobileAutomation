@@ -165,6 +165,9 @@ swift run mobile-automation type "hello world"
 # Press a HID Usage ID (0x28 = Enter).
 swift run mobile-automation key 28
 
+# Show or hide the iOS software keyboard. Works only while a text field is focused.
+swift run mobile-automation eject
+
 # Move and click the absolute mouse.
 swift run mobile-automation absolute-mouse 16384 16384
 swift run mobile-automation absolute-click left
@@ -177,7 +180,7 @@ swift run mobile-automation --help
 ```
 
 Available subcommands include `type`, `key`, `press`, `release`, `modifier`,
-`mouse`, `scroll`, `click`, `absolute-mouse`, `absolute-scroll`,
+`eject`, `mouse`, `scroll`, `click`, `absolute-mouse`, `absolute-scroll`,
 `absolute-click`, `led`, `braille`, `braille-chord`, and `braille-routing`.
 
 ### MobileAutomationClient
@@ -187,8 +190,8 @@ discovers the board over CoreMIDI and gives you manual control:
 
 1. Connect to the device from the command palette.
 2. Drive the device with the D-pad, key buttons, and command editors
-   (type text, tap keys, move/scroll the mouse, send Braille chords and
-   routing keys, set the LED).
+   (type text, tap keys, toggle the software keyboard, move/scroll the
+   mouse, send Braille chords and routing keys, set the LED).
 3. Watch the live log to confirm each action.
 
 ### MobileAutomationAgent

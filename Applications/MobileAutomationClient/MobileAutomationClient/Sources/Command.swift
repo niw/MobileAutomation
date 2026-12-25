@@ -12,6 +12,7 @@ import MobileAutomationSupport
 enum CommandKind: String, CaseIterable, Identifiable {
     case tapKey
     case typeText
+    case toggleSoftwareKeyboard
     case moveMouse
     case scrollMouse
     case click
@@ -31,6 +32,7 @@ enum CommandKind: String, CaseIterable, Identifiable {
         switch self {
         case .tapKey: "Tap Key"
         case .typeText: "Type Text"
+        case .toggleSoftwareKeyboard: "Toggle Software Keyboard"
         case .moveMouse: "Move Mouse"
         case .scrollMouse: "Scroll"
         case .click: "Click"
@@ -48,6 +50,7 @@ enum CommandKind: String, CaseIterable, Identifiable {
         switch self {
         case .tapKey: "keyboard"
         case .typeText: "text.cursor"
+        case .toggleSoftwareKeyboard: "eject"
         case .moveMouse: "cursorarrow.motionlines"
         case .scrollMouse: "arrow.up.and.down"
         case .click: "cursorarrow.click"
@@ -112,6 +115,8 @@ extension Command {
         case .typeText:
             let preview = text.prefix(40)
             return preview.isEmpty ? "(empty)" : "\"\(preview)\""
+        case .toggleSoftwareKeyboard:
+            return "Eject"
         case .moveMouse:
             return "dx \(dx), dy \(dy)"
         case .scrollMouse:

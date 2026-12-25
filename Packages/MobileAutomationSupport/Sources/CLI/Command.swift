@@ -21,6 +21,7 @@ struct Command: AsyncParsableCommand {
             Press.self,
             Release.self,
             Modifier.self,
+            Eject.self,
             Mouse.self,
             Scroll.self,
             Click.self,
@@ -123,6 +124,17 @@ extension Command {
         func run() async throws {
             let Client = try makeClient()
             try Client.setModifiers(KeyboardModifier(rawValue: mask))
+        }
+    }
+
+    struct Eject: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Tap the Eject key to toggle the iOS software keyboard."
+        )
+
+        func run() async throws {
+            let client = try makeClient()
+            try await client.tapEjectKey()
         }
     }
 

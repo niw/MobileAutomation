@@ -37,7 +37,30 @@ uint8_t const *tud_descriptor_device_cb(void)
 }
 
 #if ENABLE_KEYBOARD
-uint8_t const desc_keyboard_report[] = { TUD_HID_REPORT_DESC_KEYBOARD() };
+// Two Report IDs share this interface:
+//   Report ID 1 — keyboard
+//   Report ID 2 — consumer control with the Eject key, which toggles the
+//                 software keyboard on iOS
+// clang-format off
+uint8_t const desc_keyboard_report[] = {
+    TUD_HID_REPORT_DESC_KEYBOARD(HID_REPORT_ID(1)),
+
+    0x05, 0x0C,        // Usage Page (Consumer)
+    0x09, 0x01,        // Usage (Consumer Control)
+    0xA1, 0x01,        // Collection (Application)
+    0x85, 0x02,        //   Report ID (2)
+    0x09, 0xB8,        //   Usage (Eject)
+    0x15, 0x00,        //   Logical Minimum (0)
+    0x25, 0x01,        //   Logical Maximum (1)
+    0x95, 0x01,        //   Report Count (1)
+    0x75, 0x01,        //   Report Size (1)
+    0x81, 0x02,        //   Input (Data, Var, Abs)
+    0x95, 0x01,        //   Report Count (1)
+    0x75, 0x07,        //   Report Size (7)
+    0x81, 0x03,        //   Input (Const, Var, Abs) — padding to byte
+    0xC0,              // End Collection
+};
+// clang-format on
 #endif
 
 #if ENABLE_MOUSE

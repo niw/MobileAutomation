@@ -26,6 +26,7 @@ struct MainView: View {
         NavigationStack(path: $path) {
             List {
                 deviceSection
+                KeyboardTestSection()
                 scriptSection
                 logSection
             }

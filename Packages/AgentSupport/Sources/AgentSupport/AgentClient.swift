@@ -16,6 +16,11 @@ public protocol AgentClient: Sendable {
     /// Opens connections ahead of the first request.
     func prepare() async
 
+    /// Lets the provider process `system` and `tools` ahead of the first
+    /// request, which must use the same `options`. Failures are ignored,
+    /// because the first request works without it.
+    func warmUp(system: String, tools: [AgentTool], options: AgentCompletionOptions) async
+
     /// Streams one response. Each piece of content arrives as soon as it is
     /// complete, and `completed` is always the last event. Within one run,
     /// `messages` must only ever grow at the end.
@@ -29,6 +34,9 @@ public protocol AgentClient: Sendable {
 
 public extension AgentClient {
     func prepare() async {
+    }
+
+    func warmUp(system: String, tools: [AgentTool], options: AgentCompletionOptions) async {
     }
 }
 

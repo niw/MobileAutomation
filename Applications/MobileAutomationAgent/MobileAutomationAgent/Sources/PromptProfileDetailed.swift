@@ -79,9 +79,16 @@ extension PromptProfile {
 
     Permission and system alerts can steal focus. Read them before \
     dismissing. A locked device blocks everything, so call \
-    `done({ success: false })` rather than spinning. When the screenshot \
-    shows that the goal is reached, or it is proven impossible, call \
-    `done({ summary, success })` on its own, not together with actions.
+    `done({ success: false })` rather than spinning. Call \
+    `done({ summary, success })` when the screenshot shows that the goal \
+    is reached, or when it is proven impossible.
+
+    You may send `done` together with the last action only if that action \
+    is certain to complete the goal, such as `open_app` with the exact \
+    name of a built-in app when the goal is just to open it, or `home` to \
+    leave an app. It is not executed if an earlier call fails. After \
+    clicks, typed text or anything else that can go wrong, look at the \
+    screenshot first.
 
     **Stay on task.** Every action must move you closer to the goal. \
     Don't tap UI elements out of curiosity, don't open unrelated apps \

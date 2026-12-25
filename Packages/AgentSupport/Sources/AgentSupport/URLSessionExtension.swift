@@ -32,6 +32,16 @@ public enum URLSessionExtensionError: Error, Sendable {
     case httpStatus(code: Int, body: String)
 }
 
+extension JSONEncoder {
+    /// NOTE: The key order of a dictionary varies between instances, and
+    /// providers reuse a cached prompt only when it is rendered identically.
+    static var agentRequest: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return encoder
+    }
+}
+
 extension URLSession {
     /// Sends `body` as the JSON body of `request`, and streams the JSON payload
     /// of each server-sent event.
@@ -47,7 +57,7 @@ extension URLSession {
             let task = Task.detached {
                 do {
                     var request = request
-                    request.httpBody = try JSONEncoder().encode(body)
+                    request.httpBody = try JSONEncoder.agentRequest.encode(body)
                     let bytes = try await self.bytes(for: request, maxRetries: maxRetries)
                     let decoder = JSONDecoder()
                     let prefix = "data:"

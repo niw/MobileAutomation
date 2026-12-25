@@ -63,6 +63,8 @@ protocol AgentServiceProtocol: AnyObject, Observable {
     func connect()
     func disconnect()
     func clearTranscript()
+    /// Shortens the start of a run that is likely to follow soon.
+    func prepareRun()
     func startRun()
     func stopRun()
 }
@@ -134,6 +136,10 @@ final class AnyAgentService: AgentServiceProtocol {
         service.clearTranscript()
     }
 
+    func prepareRun() {
+        service.prepareRun()
+    }
+
     func startRun() {
         service.startRun()
     }
@@ -152,6 +158,26 @@ extension AgentServiceProtocol {
 @MainActor
 @Observable
 final class AgentService: AgentServiceProtocol {
+    private struct RemoteModel: Equatable {
+        var provider: AgentProvider
+        var apiKey: String
+        var options: AgentCompletionOptions
+    }
+
+    private struct PreparedRun {
+        /// An idle connection may be dead without notice, which would delay the
+        /// run instead.
+        private static let maxAge: Duration = .seconds(60)
+
+        var model: RemoteModel
+        var runner: RemoteAgentRunner
+        var creation: ContinuousClock.Instant = .now
+
+        func isUsable(for model: RemoteModel) -> Bool {
+            self.model == model && creation.duration(to: .now) < Self.maxAge
+        }
+    }
+
     var connectionState: ConnectionState = .disconnected
     var transcript: [TurnEntry] = []
     var runState: AgentRunState = .idle
@@ -177,6 +203,9 @@ final class AgentService: AgentServiceProtocol {
 
     @ObservationIgnored
     private var client: Client?
+
+    @ObservationIgnored
+    private var preparedRun: PreparedRun?
 
     @ObservationIgnored
     private var runTask: Task<Void, Never>?
@@ -230,6 +259,61 @@ final class AgentService: AgentServiceProtocol {
         return entryCounter
     }
 
+    func prepareRun() {
+        guard !isRunning, let model = remoteModel(for: Configuration.provider) else {
+            return
+        }
+        if let preparedRun, preparedRun.isUsable(for: model) {
+            return
+        }
+        let runner = Self.runner(for: model)
+        preparedRun = PreparedRun(model: model, runner: runner)
+        Task {
+            await runner.warmUp()
+        }
+    }
+
+    private func remoteModel(for provider: AgentProvider) -> RemoteModel? {
+        let keyName: AgentServiceKeyStore.Name
+        var options = AgentCompletionOptions(
+            model: "",
+            maxTokens: Configuration.agentMaxTokens,
+            effort: Configuration.effort.value,
+            isFast: Configuration.isFastModeEnabled
+        )
+        switch provider {
+        case .anthropic:
+            keyName = .anthropic
+            options.model = Configuration.anthropicModel
+            options.isFast = options.isFast && Configuration.supportsFastMode(anthropicModel: options.model)
+        case .openai:
+            keyName = .openai
+            options.model = Configuration.openaiModel
+        case .foundationModel:
+            return nil
+        }
+        guard let apiKey = try? AgentServiceKeyStore.read(for: keyName), !apiKey.isEmpty else {
+            return nil
+        }
+        return RemoteModel(provider: provider, apiKey: apiKey, options: options)
+    }
+
+    private static func runner(for model: RemoteModel) -> RemoteAgentRunner {
+        let client: any AgentClient = if model.provider == .openai {
+            OpenAIClient(apiKey: model.apiKey)
+        } else {
+            AnthropicClient(apiKey: model.apiKey)
+        }
+        let profile = Configuration.promptProfile
+        return RemoteAgentRunner(
+            client: client,
+            system: profile.systemPrompt,
+            tools: profile.tools,
+            options: model.options,
+            maxSteps: Configuration.agentMaxSteps
+        )
+    }
+
     func startRun() {
         if case .running = runState {
             return
@@ -245,50 +329,24 @@ final class AgentService: AgentServiceProtocol {
         }
 
         let provider = Configuration.provider
-        let profile = Configuration.promptProfile
-        let systemPrompt = profile.systemPrompt
-        let tools = profile.tools
         let runner: any AgentRunner
         switch provider {
-        case .anthropic:
-            guard let apiKey = try? AgentServiceKeyStore.read(for: .anthropic), !apiKey.isEmpty else {
-                lastError = "Anthropic API key is not configured. Open Settings to add one."
+        case .anthropic, .openai:
+            guard let model = remoteModel(for: provider) else {
+                lastError = "\(provider.displayName) API key is not configured. Open Settings to add one."
                 return
             }
-            runner = RemoteAgentRunner(
-                client: AnthropicClient(apiKey: apiKey),
-                system: systemPrompt,
-                tools: tools,
-                options: AgentCompletionOptions(
-                    model: Configuration.anthropicModel,
-                    maxTokens: Configuration.agentMaxTokens,
-                    effort: Configuration.effort.value,
-                    isFast: Configuration.isFastModeEnabled
-                        && Configuration.supportsFastMode(anthropicModel: Configuration.anthropicModel)
-                ),
-                maxSteps: Configuration.agentMaxSteps
-            )
-        case .openai:
-            guard let apiKey = try? AgentServiceKeyStore.read(for: .openai), !apiKey.isEmpty else {
-                lastError = "OpenAI API key is not configured. Open Settings to add one."
-                return
+            if let preparedRun, preparedRun.isUsable(for: model) {
+                runner = preparedRun.runner
+            } else {
+                runner = Self.runner(for: model)
             }
-            runner = RemoteAgentRunner(
-                client: OpenAIClient(apiKey: apiKey),
-                system: systemPrompt,
-                tools: tools,
-                options: AgentCompletionOptions(
-                    model: Configuration.openaiModel,
-                    maxTokens: Configuration.agentMaxTokens,
-                    effort: Configuration.effort.value,
-                    isFast: Configuration.isFastModeEnabled
-                ),
-                maxSteps: Configuration.agentMaxSteps
-            )
+            preparedRun = nil
         case .foundationModel:
+            let profile = Configuration.promptProfile
             runner = LanguageModelAgentRunner(
-                system: systemPrompt,
-                tools: tools,
+                system: profile.systemPrompt,
+                tools: profile.tools,
                 maxSteps: Configuration.agentMaxSteps
             )
         }
@@ -429,6 +487,9 @@ final class PreviewAgentService: AgentServiceProtocol {
 
     func clearTranscript() {
         transcript.removeAll()
+    }
+
+    func prepareRun() {
     }
 
     func startRun() {

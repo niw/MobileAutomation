@@ -18,11 +18,14 @@ final actor OpenAIWebSocketConnection {
 
     private static let maxFailures = 2
     private static let receiveTimeout: Duration = .seconds(120)
+    private static let warmUpTimeout: Duration = .seconds(5)
 
     private let request: URLRequest
     private let urlSession: URLSession
     private var task: URLSessionWebSocketTask?
     private var failureCount = 0
+    private var warmUpTask: Task<Void, Never>?
+    private var canWarmUp = true
 
     private(set) var previousResponse: PreviousResponse?
 
@@ -50,15 +53,53 @@ final actor OpenAIWebSocketConnection {
         _ = connectedTask()
     }
 
+    /// Sends `event`, which generates nothing, and lets the first request
+    /// continue from its response.
+    func warmUp(with event: JSONValue) async {
+        guard canWarmUp else {
+            return
+        }
+        canWarmUp = false
+        let warmUpTask = Task {
+            do {
+                try await send(event)
+                while true {
+                    let event = try await receive(timeout: Self.warmUpTimeout)
+                    switch event["type"]?.stringValue {
+                    case "response.completed":
+                        complete(responseID: event["response"]?["id"]?.stringValue, messageCount: 0)
+                        return
+                    case "response.failed", "response.incomplete", "error":
+                        fail()
+                        return
+                    default:
+                        continue
+                    }
+                }
+            } catch {
+                fail()
+            }
+        }
+        self.warmUpTask = warmUpTask
+        await warmUpTask.value
+    }
+
+    /// Waits for a warm-up in progress, and prevents a later one from
+    /// interfering with requests.
+    func finishWarmUp() async {
+        canWarmUp = false
+        await warmUpTask?.value
+    }
+
     func send(_ event: JSONValue) async throws {
-        let data = try JSONEncoder().encode(event)
+        let data = try JSONEncoder.agentRequest.encode(event)
         try await connectedTask().send(.string(String(decoding: data, as: UTF8.self)))
     }
 
-    func receive() async throws -> JSONValue {
+    func receive(timeout: Duration = receiveTimeout) async throws -> JSONValue {
         let task = connectedTask()
         let timeoutTask = Task {
-            try await Task.sleep(for: Self.receiveTimeout)
+            try await Task.sleep(for: timeout)
             task.cancel()
         }
         defer {

@@ -53,6 +53,19 @@ public struct OpenAIClient: AgentClient {
         await connection.connect()
     }
 
+    /// Sends `system` and `tools` over the socket without asking for a response.
+    public func warmUp(
+        system: String,
+        tools: [AgentTool],
+        options: AgentCompletionOptions
+    ) async {
+        var body = Self.body(tools: tools, options: options)
+        body["type"] = .string("response.create")
+        body["generate"] = .bool(false)
+        body["input"] = .array(Self.input(system: system, messages: []))
+        await connection.warmUp(with: .object(body))
+    }
+
     public func stream(
         system: String,
         messages: [AgentMessage],
@@ -85,6 +98,7 @@ public struct OpenAIClient: AgentClient {
         body: [String: JSONValue],
         continuation: AsyncThrowingStream<AgentStreamEvent, any Error>.Continuation
     ) async throws {
+        await connection.finishWarmUp()
         // The second attempt opens a new socket and sends the full history.
         for _ in 0 ..< 2 {
             guard await connection.isAvailable else {

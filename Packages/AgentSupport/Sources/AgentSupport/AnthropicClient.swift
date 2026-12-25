@@ -36,38 +36,12 @@ public struct AnthropicClient: AgentClient {
         tools: [AgentTool],
         options: AgentCompletionOptions
     ) -> AsyncThrowingStream<AgentStreamEvent, any Error> {
-        var body: [String: JSONValue] = [
-            "model": .string(options.model),
-            "max_tokens": .int(options.maxTokens),
-            "stream": .bool(true),
-            // Caches everything up to the last block, so that each turn only
-            // processes what the previous one didn't have.
-            "cache_control": .object(["type": .string("ephemeral")]),
-            "messages": .array(messages.map(Self.message)),
-        ]
-        if !system.isEmpty {
-            body["system"] = .string(system)
-        }
-        if !tools.isEmpty {
-            body["tools"] = .array(tools.map(Self.tool))
-        }
-        if let temperature = options.temperature {
-            body["temperature"] = .double(temperature)
-        }
-        if let effort = options.effort {
-            body["output_config"] = .object(["effort": .string(effort.rawValue)])
-        }
-        if options.isFast {
-            body["speed"] = .string("fast")
-        }
-
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 120
-        request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
-        request.setValue(anthropicVersion, forHTTPHeaderField: "anthropic-version")
-
+        var body = Self.body(system: system, messages: messages, tools: tools, options: options)
+        body["stream"] = .bool(true)
+        // Caches everything up to the last block, so that each turn only
+        // processes what the previous one didn't have.
+        body["cache_control"] = Self.cacheControl
+        let request = request()
         let events = urlSession.serverSentEvents(
             for: JSONValue.object(body),
             using: request,
@@ -93,7 +67,69 @@ public struct AnthropicClient: AgentClient {
         }
     }
 
+    /// Writes `tools` and `system` to the prompt cache.
+    public func warmUp(
+        system: String,
+        tools: [AgentTool],
+        options: AgentCompletionOptions
+    ) async {
+        let placeholder = AgentMessage(role: .user, content: [.text("warmup")])
+        var body = Self.body(system: system, messages: [placeholder], tools: tools, options: options)
+        body["max_tokens"] = .int(0)
+        var request = request()
+        request.httpBody = try? JSONEncoder.agentRequest.encode(JSONValue.object(body))
+        _ = try? await urlSession.data(for: request)
+    }
+
     // MARK: - Request
+
+    private static let cacheControl: JSONValue = .object(["type": .string("ephemeral")])
+
+    private func request() -> URLRequest {
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 120
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+        request.setValue(anthropicVersion, forHTTPHeaderField: "anthropic-version")
+        return request
+    }
+
+    private static func body(
+        system: String,
+        messages: [AgentMessage],
+        tools: [AgentTool],
+        options: AgentCompletionOptions
+    ) -> [String: JSONValue] {
+        var body: [String: JSONValue] = [
+            "model": .string(options.model),
+            "max_tokens": .int(options.maxTokens),
+            "messages": .array(messages.map(message)),
+        ]
+        if !system.isEmpty {
+            // Also covers `tools`, which come before `system` in the prompt.
+            body["system"] = .array([
+                .object([
+                    "type": .string("text"),
+                    "text": .string(system),
+                    "cache_control": cacheControl,
+                ]),
+            ])
+        }
+        if !tools.isEmpty {
+            body["tools"] = .array(tools.map(tool))
+        }
+        if let temperature = options.temperature {
+            body["temperature"] = .double(temperature)
+        }
+        if let effort = options.effort {
+            body["output_config"] = .object(["effort": .string(effort.rawValue)])
+        }
+        if options.isFast {
+            body["speed"] = .string("fast")
+        }
+        return body
+    }
 
     private static func tool(_ tool: AgentTool) -> JSONValue {
         .object([

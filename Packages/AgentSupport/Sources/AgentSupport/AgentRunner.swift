@@ -109,6 +109,12 @@ public struct RemoteAgentRunner: AgentRunner {
         self.maxSteps = maxSteps
     }
 
+    /// Shortens the first response of a `run` that follows soon. `run` may be
+    /// called before this returns.
+    public func warmUp() async {
+        await client.warmUp(system: system, tools: tools, options: options)
+    }
+
     public func run(
         goal: String,
         dispatcher: any ToolDispatcher
@@ -132,7 +138,7 @@ public struct RemoteAgentRunner: AgentRunner {
 
     private static let skippedMessage = "Not executed, because an earlier call failed. Look at the screenshot and plan again."
 
-    private static let unverifiedDoneMessage = "Not executed. Check the outcome on the screenshot first, then call `done` on its own."
+    private static let invalidDoneMessage = "Not executed, because the arguments are invalid."
 
     /// What happened to the tool calls of one response.
     private struct Turn {
@@ -164,7 +170,7 @@ public struct RemoteAgentRunner: AgentRunner {
             }
 
             var turn = Turn()
-            let response: AgentResponse
+            let response: AgentResponse?
             do {
                 response = try await receiveResponse(
                     to: messages,
@@ -199,15 +205,12 @@ public struct RemoteAgentRunner: AgentRunner {
             }
             interruptions = 0
 
-            switch response.stopReason {
-            case .endTurn, .toolUse, .stopSequence:
-                break
-            case .maxTokens, .other:
-                continuation.yield(.error("model stopped early: \(response.stopReason)"))
-                return
-            }
-
             if let doneInfo = turn.doneInfo {
+                if !turn.executedCalls.isEmpty {
+                    // The model finished without seeing the outcome of these
+                    // calls, so show it to the user.
+                    await continuation.yield(.observation(dispatcher.observe()))
+                }
                 continuation.yield(
                     .finished(
                         reason: .endTurn,
@@ -215,6 +218,19 @@ public struct RemoteAgentRunner: AgentRunner {
                         success: doneInfo.success
                     )
                 )
+                return
+            }
+
+            guard let response else {
+                continuation.yield(.error("no response"))
+                return
+            }
+
+            switch response.stopReason {
+            case .endTurn, .toolUse, .stopSequence:
+                break
+            case .maxTokens, .other:
+                continuation.yield(.error("model stopped early: \(response.stopReason)"))
                 return
             }
 
@@ -248,12 +264,14 @@ public struct RemoteAgentRunner: AgentRunner {
         continuation.yield(.error("step limit reached (\(maxSteps))"))
     }
 
+    /// Returns `nil` as soon as the model calls `done`, without waiting for the
+    /// rest of the response.
     private func receiveResponse(
         to messages: [AgentMessage],
         turn: inout Turn,
         dispatcher: any ToolDispatcher,
         continuation: AsyncStream<AgentEvent>.Continuation
-    ) async throws -> AgentResponse {
+    ) async throws -> AgentResponse? {
         let events = client.stream(
             system: system,
             messages: messages,
@@ -279,6 +297,9 @@ public struct RemoteAgentRunner: AgentRunner {
                         image: output.image
                     )
                 )
+                if turn.doneInfo != nil {
+                    return nil
+                }
             case .content:
                 // The assistant should not produce images or tool results.
                 continue
@@ -296,12 +317,13 @@ public struct RemoteAgentRunner: AgentRunner {
         turn: inout Turn,
         dispatcher: any ToolDispatcher
     ) async -> ToolOutput {
-        if turn.hasFailed || turn.doneInfo != nil {
+        if turn.hasFailed {
             return .error(Self.skippedMessage)
         }
         if name == agentDoneToolName {
-            guard turn.executedCalls.isEmpty else {
-                return .error(Self.unverifiedDoneMessage)
+            guard input.objectValue != nil else {
+                turn.hasFailed = true
+                return .error(Self.invalidDoneMessage)
             }
             turn.doneInfo = (
                 input["summary"]?.stringValue ?? "",

@@ -19,6 +19,9 @@ struct MainView: View {
     @Environment(AnyScreenCaptureService.self)
     private var screenCapture
 
+    @Environment(\.scenePhase)
+    private var scenePhase
+
     @State
     private var path = NavigationPath()
 
@@ -35,6 +38,16 @@ struct MainView: View {
                 screenSection
                 goalSection
                 transcriptSection
+            }
+            .onChange(of: isReadyToRun, initial: true) {
+                if isReadyToRun {
+                    service.prepareRun()
+                }
+            }
+            .onChange(of: service.goal) {
+                if isReadyToRun {
+                    service.prepareRun()
+                }
             }
             .navigationTitle("Mobile Automation Agent")
             .navigationBarTitleDisplayMode(.inline)
@@ -93,6 +106,13 @@ struct MainView: View {
                 Text(service.lastError ?? "")
             }
         }
+    }
+
+    private var isReadyToRun: Bool {
+        scenePhase == .active &&
+            service.isConnected &&
+            !service.isRunning &&
+            screenCapture.state == .capturing
     }
 
     // MARK: - Sections

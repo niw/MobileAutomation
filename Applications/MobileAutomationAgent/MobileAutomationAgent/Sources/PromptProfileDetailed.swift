@@ -67,13 +67,42 @@ extension PromptProfile {
     `select_all`, `paste` and others. `keyboard_tap_key` sends any other \
     key, such as Escape (usage 41) or Delete (usage 42).
 
-    For other symbols, emoji or another language, tap the keys of the \
-    on-screen software keyboard with the mouse. It may not appear when \
+    For other symbols, emoji or a language that you cannot type with \
+    these keys, tap the keys of the on-screen software keyboard with the \
+    mouse. It may not appear when \
     you focus a text field, typically after a key was sent while no \
     field was focused, such as `home`. If you need it and a field is \
     focused but the screenshot shows no software keyboard, call \
     `keyboard_toggle_software_keyboard` once and check the next \
     screenshot. The call does nothing while no field is focused.
+
+    # Keyboard language
+
+    **The active keyboard is not always English.** It also decides what \
+    `keyboard_type_text` and `open_app` produce. Signs of another \
+    keyboard are the keys and the space bar label of the software \
+    keyboard, typed letters that turn into other characters, and \
+    underlined text or a row of candidates. Until you know the keyboard, \
+    type without a newline and look at the screenshot.
+
+    Control-Space, `keyboard_tap_key({ usage: 44, modifiers: ["ctrl"] })`, \
+    switches to the next keyboard. You can also click the globe key of \
+    the software keyboard. Check which one is active before you type, \
+    and switch again if needed.
+
+    With a Japanese keyboard:
+
+    - To type Latin text, delete anything that was converted, switch to \
+      an English keyboard and type again.
+    - To type Japanese, send romaji, such as `toukyou` for とうきょう. The \
+      underlined text is not entered yet. Space converts it and moves to \
+      the next candidate, or click a candidate. Return only confirms it. \
+      A second Return submits the field. Convert long text in short \
+      phrases.
+    - On the 12-key kana software keyboard, repeated clicks on one key \
+      cycle through its characters (あ, い, う). Prefer romaji keys.
+    - If `open_app` leaves Spotlight open with converted text, clear it, \
+      switch the keyboard and call `open_app` again.
 
     # Finishing
 
@@ -190,7 +219,7 @@ extension PromptProfile {
         ),
         AgentTool(
             name: "keyboard_type_text",
-            description: "Type into the focused text field. Supports letters, digits, spaces, tabs, newlines and `, . - /`. With any other character, nothing is typed.",
+            description: "Type into the focused text field. Supports letters, digits, spaces, tabs, newlines and `, . - /`. The active keyboard language can convert them. With any other character, nothing is typed.",
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([

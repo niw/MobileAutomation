@@ -331,6 +331,8 @@ public final class Client: Sendable {
         try Task.checkCancellation()
     }
 
+    /// Type `text`. When the task is cancelled, the current key and Shift are
+    /// released before this throws.
     public func type(
         _ text: String,
         perKeyDelay: Duration = .milliseconds(20)
@@ -343,7 +345,7 @@ public final class Client: Sendable {
                 try setModifiers(.leftShift)
             }
             try pressKey(usage: event.usage)
-            try await Task.sleep(for: perKeyDelay)
+            try? await Task.sleep(for: perKeyDelay)
             try releaseKey(usage: event.usage)
             if event.withShift {
                 try setModifiers([])
@@ -526,7 +528,8 @@ public final class Client: Sendable {
 
     /// Press `dots` (and optionally Space) together, hold, then release.
     /// VoiceOver / iOS Braille keyboard input commits on the release edge
-    /// of the whole chord, so the brief hold matters.
+    /// of the whole chord, so the brief hold matters. The keys are released
+    /// even when the task is cancelled during the hold.
     public func typeBrailleChord(
         dots: Set<Int>,
         includeSpace: Bool = false,
@@ -539,22 +542,25 @@ public final class Client: Sendable {
         if includeSpace {
             try pressBrailleSpace()
         }
-        try await Task.sleep(for: holdDuration)
+        try? await Task.sleep(for: holdDuration)
         for dot in sorted {
             try releaseBrailleDot(dot)
         }
         if includeSpace {
             try releaseBrailleSpace()
         }
+        try Task.checkCancellation()
     }
 
+    /// The key is released even when the task is cancelled during the hold.
     public func tapRoutingKey(
         _ index: Int,
         holdDuration: Duration = .milliseconds(40)
     ) async throws {
         try pressRoutingKey(index)
-        try await Task.sleep(for: holdDuration)
+        try? await Task.sleep(for: holdDuration)
         try releaseRoutingKey(index)
+        try Task.checkCancellation()
     }
 
     // MARK: - System (channel 15)

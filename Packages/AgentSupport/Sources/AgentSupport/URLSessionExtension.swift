@@ -28,32 +28,45 @@ private extension URLError {
 
 public enum URLSessionExtensionError: Error, Sendable {
     case nonHTTPResponse
+    case errorEvent(String)
     case httpStatus(code: Int, body: String)
 }
 
 extension URLSession {
-    /// Encodes `body` as the JSON request body of `request`, sends it with
-    /// transient-error retry, and decodes the 2xx JSON response.
+    /// Sends `body` as the JSON body of `request`, and streams the JSON payload
+    /// of each server-sent event.
     ///
-    /// `request` carries the URL, method, and headers; its `httpBody` is filled
-    /// in here. JSON coding runs off the calling actor so a request issued from
-    /// `@MainActor` doesn't block the main thread. Throws
-    /// `URLSessionExtensionError.httpStatus` for non-2xx responses and
-    /// `URLSessionExtensionError.nonHTTPResponse` for a non-HTTP response.
-    public func data<Request: Encodable & Sendable, Response: Decodable & Sendable>(
-        for body: Request,
+    /// Connection errors are retried only until the response starts. After that,
+    /// the caller may have acted on events, so an error is final.
+    func serverSentEvents(
+        for body: some Encodable & Sendable,
         using request: URLRequest,
         maxRetries: Int = 3
-    ) async throws -> Response {
-        try await Task.detached {
-            var request = request
-            request.httpBody = try JSONEncoder().encode(body)
-            let data = try await self.data(for: request, maxRetries: maxRetries)
-            return try JSONDecoder().decode(Response.self, from: data)
-        }.value
+    ) -> AsyncThrowingStream<JSONValue, any Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task.detached {
+                do {
+                    var request = request
+                    request.httpBody = try JSONEncoder().encode(body)
+                    let bytes = try await self.bytes(for: request, maxRetries: maxRetries)
+                    let decoder = JSONDecoder()
+                    let prefix = "data:"
+                    for try await line in bytes.lines where line.hasPrefix(prefix) {
+                        let payload = Data(line.dropFirst(prefix.count).utf8)
+                        try continuation.yield(decoder.decode(JSONValue.self, from: payload))
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
     }
 
-    /// Sends `request` and returns the response body for a 2xx status,
+    /// Sends `request` and returns the response bytes for a 2xx status,
     /// retrying transient `URLError`s a few times.
     ///
     /// `URLSession` pools keep-alive connections. Between agent turns the
@@ -61,19 +74,23 @@ extension URLSession {
     /// next POST is written onto the dead socket, surfacing as
     /// `.networkConnectionLost`. An immediate retry opens a fresh connection
     /// and almost always succeeds.
-    private func data(for request: URLRequest, maxRetries: Int) async throws -> Data {
+    private func bytes(for request: URLRequest, maxRetries: Int) async throws -> AsyncBytes {
         var attempt = 0
         while true {
             do {
-                let (data, response) = try await data(for: request)
+                let (bytes, response) = try await bytes(for: request)
                 guard let http = response as? HTTPURLResponse else {
                     throw URLSessionExtensionError.nonHTTPResponse
                 }
                 guard (200 ..< 300).contains(http.statusCode) else {
-                    let text = String(data: data, encoding: .utf8) ?? ""
+                    var body = Data()
+                    for try await byte in bytes {
+                        body.append(byte)
+                    }
+                    let text = String(data: body, encoding: .utf8) ?? ""
                     throw URLSessionExtensionError.httpStatus(code: http.statusCode, body: text)
                 }
-                return data
+                return bytes
             } catch let error as URLError where error.isRetriable && attempt < maxRetries {
                 attempt += 1
                 // First retry is effectively immediate (fresh connection); back

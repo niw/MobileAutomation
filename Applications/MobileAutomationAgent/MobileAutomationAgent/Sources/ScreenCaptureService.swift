@@ -11,11 +11,6 @@ import Observation
 @preconcurrency import ScreenCaptureKit
 #endif
 
-struct CapturedScreen {
-    var pngData: Data
-    var imageSize: CGSize
-}
-
 enum ScreenCaptureState: Equatable {
     case idle
     case picking
@@ -27,13 +22,12 @@ enum ScreenCaptureState: Equatable {
 @MainActor
 protocol ScreenCaptureServiceProtocol: AnyObject, Observable {
     var state: ScreenCaptureState { get }
-    /// Size of the last image returned by `capture`, or `.zero` before the
-    /// first one.
-    var imageSize: CGSize { get }
 
     func start()
     func stop()
-    func capture(settle: Duration, scale: CGFloat) async -> CapturedScreen?
+    /// Waits until the screen stops changing after an input sent at `start`.
+    func settle(since start: ContinuousClock.Instant) async
+    func capture(scale: CGFloat) async -> ScreenBitmap?
 }
 
 @MainActor
@@ -49,10 +43,6 @@ final class AnyScreenCaptureService: ScreenCaptureServiceProtocol {
         service.state
     }
 
-    var imageSize: CGSize {
-        service.imageSize
-    }
-
     func start() {
         service.start()
     }
@@ -61,8 +51,12 @@ final class AnyScreenCaptureService: ScreenCaptureServiceProtocol {
         service.stop()
     }
 
-    func capture(settle: Duration, scale: CGFloat) async -> CapturedScreen? {
-        await service.capture(settle: settle, scale: scale)
+    func settle(since start: ContinuousClock.Instant) async {
+        await service.settle(since: start)
+    }
+
+    func capture(scale: CGFloat) async -> ScreenBitmap? {
+        await service.capture(scale: scale)
     }
 }
 
@@ -77,7 +71,6 @@ extension ScreenCaptureServiceProtocol {
 @Observable
 final class ScreenCaptureService: ScreenCaptureServiceProtocol {
     private(set) var state: ScreenCaptureState = .idle
-    private(set) var imageSize: CGSize = .zero
 
     func start() {
         state = .failed(message: "Screen capture requires a real device.")
@@ -87,7 +80,10 @@ final class ScreenCaptureService: ScreenCaptureServiceProtocol {
         state = .idle
     }
 
-    func capture(settle: Duration, scale: CGFloat) async -> CapturedScreen? {
+    func settle(since start: ContinuousClock.Instant) async {
+    }
+
+    func capture(scale: CGFloat) async -> ScreenBitmap? {
         nil
     }
 }
@@ -100,7 +96,6 @@ final class ScreenCaptureService: ScreenCaptureServiceProtocol {
 @Observable
 final class ScreenCaptureService: NSObject, ScreenCaptureServiceProtocol {
     private(set) var state: ScreenCaptureState = .idle
-    private(set) var imageSize: CGSize = .zero
 
     @ObservationIgnored
     private let picker = SCContentSharingPicker.shared
@@ -136,22 +131,39 @@ final class ScreenCaptureService: NSObject, ScreenCaptureServiceProtocol {
         reset(to: .idle)
     }
 
-    func capture(settle: Duration, scale: CGFloat) async -> CapturedScreen? {
-        if settle > .zero {
-            try? await Task.sleep(for: settle)
+    /// NOTE: The input has no visible effect when nothing changes for
+    /// `unchangedDelay`. Otherwise the effect is over when the screen has been
+    /// still for `quietDelay`. Videos and endless animations never are, which
+    /// `maxDelay` bounds.
+    func settle(since start: ContinuousClock.Instant) async {
+        let unchangedDelay: Duration = .milliseconds(300)
+        let quietDelay: Duration = .milliseconds(120)
+        let maxDelay: Duration = .milliseconds(800)
+        while let frameOutput, !Task.isCancelled {
+            let deadline = if let lastChange = frameOutput.lastChange, lastChange > start {
+                min(lastChange + quietDelay, start + maxDelay)
+            } else {
+                start + unchangedDelay
+            }
+            if ContinuousClock.now >= deadline {
+                return
+            }
+            try? await Task.sleep(until: deadline, clock: .continuous)
         }
+    }
+
+    func capture(scale: CGFloat) async -> ScreenBitmap? {
         guard let frameOutput else {
             return nil
         }
-        let captured = await Task.detached {
+        let bitmap = await Task.detached {
             frameOutput.render(scale: scale)
         }.value
         // Capture may have stopped while rendering.
-        guard let captured, self.frameOutput === frameOutput else {
+        guard self.frameOutput === frameOutput else {
             return nil
         }
-        imageSize = captured.imageSize
-        return captured
+        return bitmap
     }
 
     private func beginCapture(with filter: SCContentFilter) async {
@@ -200,7 +212,6 @@ final class ScreenCaptureService: NSObject, ScreenCaptureServiceProtocol {
         picker.isActive = false
         stream = nil
         frameOutput = nil
-        imageSize = .zero
         self.state = state
     }
 
@@ -261,14 +272,9 @@ extension ScreenCaptureService: SCStreamDelegate {
 @Observable
 final class PreviewScreenCaptureService: ScreenCaptureServiceProtocol {
     var state: ScreenCaptureState
-    var imageSize: CGSize
 
-    init(
-        state: ScreenCaptureState = .idle,
-        imageSize: CGSize = .zero
-    ) {
+    init(state: ScreenCaptureState = .idle) {
         self.state = state
-        self.imageSize = imageSize
     }
 
     func start() {
@@ -277,7 +283,10 @@ final class PreviewScreenCaptureService: ScreenCaptureServiceProtocol {
     func stop() {
     }
 
-    func capture(settle: Duration, scale: CGFloat) async -> CapturedScreen? {
+    func settle(since start: ContinuousClock.Instant) async {
+    }
+
+    func capture(scale: CGFloat) async -> ScreenBitmap? {
         nil
     }
 }

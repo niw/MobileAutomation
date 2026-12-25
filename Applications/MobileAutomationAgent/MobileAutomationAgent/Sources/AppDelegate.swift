@@ -23,11 +23,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         self.screenCaptureService = screenCaptureService
         let captureScale = Self.captureScale
         agentService = AgentService(
-            screenCapture: { settle in
-                await screenCaptureService.capture(settle: settle, scale: captureScale)
+            captureScreen: {
+                await screenCaptureService.capture(scale: captureScale)
             },
-            imageSize: {
-                await screenCaptureService.imageSize
+            settleScreen: { start in
+                await screenCaptureService.settle(since: start)
             }
         )
 

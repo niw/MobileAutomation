@@ -266,7 +266,9 @@ struct DynamicAgentTool: Tool {
 
         let output = await dispatcher.dispatch(name: name, input: json)
         continuation.yield(.toolResult(toolUseId: useId, name: name, output: output))
-        return output.content
+        let observation = await dispatcher.observe()
+        continuation.yield(.observation(observation))
+        return "\(output.content)\n\(observation.content)"
     }
 }
 

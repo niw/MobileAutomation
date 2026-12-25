@@ -8,7 +8,13 @@
 import Foundation
 
 public protocol ToolDispatcher: Sendable {
+    /// Runs one tool call. The model may send several calls in one response.
+    /// They run in order, and an error output skips the remaining ones.
     func dispatch(name: String, input: JSONValue) async -> ToolOutput
+
+    /// Reports the state that the model needs to decide what to do next. Called
+    /// before the first response and after the calls of each response.
+    func observe() async -> ToolOutput
 }
 
 public struct ToolOutputImage: Sendable, Hashable {
@@ -45,6 +51,7 @@ public enum AgentEvent: Sendable {
     case assistantText(String)
     case toolUse(id: String, name: String, input: JSONValue)
     case toolResult(toolUseId: String, name: String, output: ToolOutput)
+    case observation(ToolOutput)
     case finished(reason: AgentStopReason, summary: String?, success: Bool?)
     case error(String)
 }
@@ -72,14 +79,15 @@ public protocol AgentRunner: Sendable {
     ) -> AsyncStream<AgentEvent>
 }
 
-/// `AgentRunner` for HTTP-backed providers (Anthropic, OpenAI, ...).
+/// `AgentRunner` for remote providers (Anthropic, OpenAI, ...).
 ///
 /// Runs the canonical loop:
-///   1. Call `client.complete` with the full message history.
-///   2. For each `tool_use` block in the response, dispatch and append a
-///      `tool_result`.
-///   3. Repeat until the assistant ends the turn without tools, calls
-///      `done`, or `maxSteps` is exhausted.
+///   1. Send the goal together with an observation of the initial state.
+///   2. Stream a response, and dispatch each tool call as soon as it is
+///      complete, while the rest of the response is still arriving.
+///   3. Send the results with one observation of the outcome, and repeat until
+///      the assistant ends the turn without tools, calls `done`, or
+///      `maxSteps` is exhausted.
 public struct RemoteAgentRunner: AgentRunner {
     public var client: any AgentClient
     public var system: String
@@ -120,14 +128,34 @@ public struct RemoteAgentRunner: AgentRunner {
         }
     }
 
+    private static let maxInterruptions = 2
+
+    private static let skippedMessage = "Not executed, because an earlier call failed. Look at the screenshot and plan again."
+
+    private static let unverifiedDoneMessage = "Not executed. Check the outcome on the screenshot first, then call `done` on its own."
+
+    /// What happened to the tool calls of one response.
+    private struct Turn {
+        var toolResults: [AgentContent] = []
+        var executedCalls: [String] = []
+        var hasFailed = false
+        var doneInfo: (summary: String, success: Bool)?
+    }
+
     private func runLoop(
         goal: String,
         dispatcher: any ToolDispatcher,
         continuation: AsyncStream<AgentEvent>.Continuation
     ) async {
+        async let preparation: Void = client.prepare()
+        let initialObservation = await dispatcher.observe()
+        continuation.yield(.observation(initialObservation))
+        await preparation
+
         var messages: [AgentMessage] = [
-            AgentMessage(role: .user, content: [.text(goal)])
+            AgentMessage(role: .user, content: [.text(goal)] + Self.content(of: initialObservation))
         ]
+        var interruptions = 0
 
         for _ in 0 ..< maxSteps {
             if Task.isCancelled {
@@ -135,69 +163,51 @@ public struct RemoteAgentRunner: AgentRunner {
                 return
             }
 
+            var turn = Turn()
             let response: AgentResponse
             do {
-                response = try await client.complete(
-                    system: system,
-                    messages: messages,
-                    tools: tools,
-                    options: options
+                response = try await receiveResponse(
+                    to: messages,
+                    turn: &turn,
+                    dispatcher: dispatcher,
+                    continuation: continuation
                 )
             } catch {
-                continuation.yield(.error("LLM call failed: \(error)"))
+                guard !Task.isCancelled,
+                      error is URLError || !turn.executedCalls.isEmpty,
+                      interruptions < Self.maxInterruptions
+                else {
+                    continuation.yield(.error("LLM call failed: \(error)"))
+                    return
+                }
+                interruptions += 1
+                if turn.executedCalls.isEmpty {
+                    continue
+                }
+                // The incomplete response can't be sent back, and asking again
+                // without mentioning its calls would repeat their input.
+                let observation = await dispatcher.observe()
+                continuation.yield(.observation(observation))
+                let text = """
+                The connection was lost during your last response. These tool calls already ran. Do not repeat them:
+                \(turn.executedCalls.joined(separator: "\n"))
+                """
+                messages.append(
+                    AgentMessage(role: .user, content: [.text(text)] + Self.content(of: observation))
+                )
+                continue
+            }
+            interruptions = 0
+
+            switch response.stopReason {
+            case .endTurn, .toolUse, .stopSequence:
+                break
+            case .maxTokens, .other:
+                continuation.yield(.error("model stopped early: \(response.stopReason)"))
                 return
             }
 
-            // Echo assistant content into the conversation history exactly as
-            // received — the API requires this when feeding tool_results back.
-            messages.append(AgentMessage(role: .assistant, content: response.content))
-
-            var toolResults: [AgentContent] = []
-            var doneInfo: (summary: String, success: Bool)?
-
-            for block in response.content {
-                switch block {
-                case .text(let text):
-                    if !text.isEmpty {
-                        continuation.yield(.assistantText(text))
-                    }
-                case .toolUse(let id, let name, let input):
-                    continuation.yield(.toolUse(id: id, name: name, input: input))
-
-                    if name == agentDoneToolName {
-                        let summary = input["summary"]?.stringValue ?? ""
-                        let success = input["success"]?.boolValue ?? true
-                        doneInfo = (summary, success)
-                        // Emit a synthetic result so the UI can show closure,
-                        // but skip feeding it back to the API since we're done.
-                        continuation.yield(
-                            .toolResult(
-                                toolUseId: id,
-                                name: name,
-                                output: .ok("acknowledged")
-                            )
-                        )
-                    } else {
-                        let output = await dispatcher.dispatch(name: name, input: input)
-                        continuation.yield(
-                            .toolResult(toolUseId: id, name: name, output: output)
-                        )
-                        toolResults.append(
-                            .toolResult(
-                                toolUseId: id,
-                                content: output.content,
-                                isError: output.isError,
-                                image: output.image
-                            )
-                        )
-                    }
-                case .toolResult:
-                    // The assistant should not produce tool_result blocks.
-                    continue
-                }
-            }
-
-            if let doneInfo {
+            if let doneInfo = turn.doneInfo {
                 continuation.yield(
                     .finished(
                         reason: .endTurn,
@@ -208,7 +218,7 @@ public struct RemoteAgentRunner: AgentRunner {
                 return
             }
 
-            if toolResults.isEmpty {
+            if turn.toolResults.isEmpty {
                 // Model ended the turn without invoking tools.
                 continuation.yield(
                     .finished(reason: response.stopReason, summary: nil, success: nil)
@@ -216,9 +226,123 @@ public struct RemoteAgentRunner: AgentRunner {
                 return
             }
 
-            messages.append(AgentMessage(role: .user, content: toolResults))
+            // Echo assistant content into the conversation history exactly as
+            // received — the API requires this when feeding tool_results back.
+            messages.append(
+                AgentMessage(
+                    role: .assistant,
+                    content: response.content,
+                    providerContent: response.providerContent
+                )
+            )
+            let observation = await dispatcher.observe()
+            continuation.yield(.observation(observation))
+            messages.append(
+                AgentMessage(
+                    role: .user,
+                    content: Self.attach(observation, to: turn.toolResults)
+                )
+            )
         }
 
         continuation.yield(.error("step limit reached (\(maxSteps))"))
+    }
+
+    private func receiveResponse(
+        to messages: [AgentMessage],
+        turn: inout Turn,
+        dispatcher: any ToolDispatcher,
+        continuation: AsyncStream<AgentEvent>.Continuation
+    ) async throws -> AgentResponse {
+        let events = client.stream(
+            system: system,
+            messages: messages,
+            tools: tools,
+            options: options
+        )
+        for try await event in events {
+            try Task.checkCancellation()
+            switch event {
+            case .content(.text(let text)):
+                if !text.isEmpty {
+                    continuation.yield(.assistantText(text))
+                }
+            case .content(.toolUse(let id, let name, let input)):
+                continuation.yield(.toolUse(id: id, name: name, input: input))
+                let output = await run(name: name, input: input, turn: &turn, dispatcher: dispatcher)
+                continuation.yield(.toolResult(toolUseId: id, name: name, output: output))
+                turn.toolResults.append(
+                    .toolResult(
+                        toolUseId: id,
+                        content: output.content,
+                        isError: output.isError,
+                        image: output.image
+                    )
+                )
+            case .content:
+                // The assistant should not produce images or tool results.
+                continue
+            case .completed(let response):
+                return response
+            }
+        }
+        try Task.checkCancellation()
+        throw URLError(.networkConnectionLost)
+    }
+
+    private func run(
+        name: String,
+        input: JSONValue,
+        turn: inout Turn,
+        dispatcher: any ToolDispatcher
+    ) async -> ToolOutput {
+        if turn.hasFailed || turn.doneInfo != nil {
+            return .error(Self.skippedMessage)
+        }
+        if name == agentDoneToolName {
+            guard turn.executedCalls.isEmpty else {
+                return .error(Self.unverifiedDoneMessage)
+            }
+            turn.doneInfo = (
+                input["summary"]?.stringValue ?? "",
+                input["success"]?.boolValue ?? true
+            )
+            return .ok("acknowledged")
+        }
+        let output = await dispatcher.dispatch(name: name, input: input)
+        turn.executedCalls.append("- \(name): \(output.content)")
+        turn.hasFailed = output.isError
+        return output
+    }
+
+    private static func content(of observation: ToolOutput) -> [AgentContent] {
+        var content: [AgentContent] = [.text(observation.content)]
+        if let image = observation.image {
+            content.append(.image(image))
+        }
+        return content
+    }
+
+    /// Adds `observation` to the last successful result. Anthropic accepts only
+    /// text in an error result, so without a successful one it follows the
+    /// results as separate content.
+    private static func attach(
+        _ observation: ToolOutput,
+        to toolResults: [AgentContent]
+    ) -> [AgentContent] {
+        var toolResults = toolResults
+        for index in toolResults.indices.reversed() {
+            guard case .toolResult(let id, let content, false, _) = toolResults[index] else {
+                continue
+            }
+            toolResults[index] = .toolResult(
+                toolUseId: id,
+                content: "\(content)\n\(observation.content)",
+                isError: false,
+                image: observation.image
+            )
+            return toolResults
+        }
+        return toolResults + Self.content(of: observation)
     }
 }

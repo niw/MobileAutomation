@@ -7,172 +7,348 @@
 
 import ActionSupport
 import AgentSupport
+import CoreGraphics
 import Foundation
 import MobileAutomationSupport
 
-struct AgentToolDispatcher: ToolDispatcher {
-    var client: Client
-    var screenCapture: ScreenCapture
-    var imageSize: ImageSizeProvider
-    var ledBlinker: LEDBlinker
+/// Sends the input of each tool call, and takes one screenshot after all calls
+/// of a response.
+///
+/// NOTE: iOS treats a HID key event as attaching the hardware keyboard, which
+/// hides the software keyboard, and Eject toggles between attached and
+/// detached. Eject is tapped once after a run of keys, where the state is known
+/// to be attached, so that the software keyboard stays usable. iOS ignores
+/// Eject while no text field is focused, which this app cannot detect. The
+/// model recovers with `keyboard_toggle_software_keyboard`.
+final actor AgentToolDispatcher: ToolDispatcher {
+    private enum InputKind {
+        case pointer
+        case keys
+    }
 
-    /// Delay after sending an action before taking the post-action screenshot,
-    /// to give the UI time to react. 300 ms covers most visual transitions
-    /// on iOS; tools that need longer pass `wait_ms` explicitly.
-    var settleDelay: Duration = .milliseconds(300)
+    private struct InputError: Error, CustomStringConvertible {
+        var description: String
+    }
+
+    private static let keyHoldDelay: Duration = .milliseconds(30)
+    /// Lets iOS move the pointer onto the target before the button goes down.
+    private static let pointerMoveDelay: Duration = .milliseconds(50)
+    private static let jpegQuality = 0.8
+
+    private let client: Client
+    private let captureScreen: ScreenCapture
+    private let settleScreen: ScreenSettle
+    private let ledBlinker: LEDBlinker
+
+    /// The last input that the screen may still be reacting to.
+    private var pendingInput: (kind: InputKind, time: ContinuousClock.Instant)?
+    private var needsEject = false
+    private var pointer: CGPoint?
+
+    /// What the model saw last, and where the pointer was at that time.
+    private var seenScreen: ScreenBitmap?
+    private var seenPointer: CGPoint?
+
+    init(
+        client: Client,
+        captureScreen: @escaping ScreenCapture,
+        settleScreen: @escaping ScreenSettle,
+        ledBlinker: LEDBlinker
+    ) {
+        self.client = client
+        self.captureScreen = captureScreen
+        self.settleScreen = settleScreen
+        self.ledBlinker = ledBlinker
+    }
 
     func dispatch(name: String, input: JSONValue) async -> ToolOutput {
+        guard input.objectValue != nil else {
+            return .error("invalid arguments")
+        }
+        do {
+            return try await .ok(run(name: name, input: input))
+        } catch {
+            return .error("\(error)")
+        }
+    }
+
+    func observe() async -> ToolOutput {
+        try? await ejectIfNeeded()
+        await settle()
+        guard let screen = await captureScreen() else {
+            return .error("screen unavailable")
+        }
+        let isUnchanged = screen == seenScreen
+        seenScreen = screen
+        seenPointer = pointer
+        let size = "\(screen.width)×\(screen.height)"
+        if isUnchanged {
+            return .ok("screen unchanged since the last image (\(size))")
+        }
+        guard let data = screen.jpegData(quality: Self.jpegQuality) else {
+            return .error("screen unavailable")
+        }
+        return .ok("image \(size)", image: ToolOutputImage(data: data, mediaType: "image/jpeg"))
+    }
+
+    private func run(name: String, input: JSONValue) async throws -> String {
         switch name {
         case "screen_capture":
-            let waitMs = input["wait_ms"]?.intValue ?? 0
-            let settle: Duration = waitMs > 0 ? .milliseconds(waitMs) : settleDelay
-            let capture = await screenCapture(settle)
-            return result("captured", capture: capture)
+            let milliseconds = min(max(input["wait_ms"]?.intValue ?? 0, 0), 5000)
+            try await Task.sleep(for: .milliseconds(milliseconds))
+            return "captured"
 
         case "mouse_move_to":
-            guard let x = input["x"]?.intValue, let y = input["y"]?.intValue else {
-                return .error("missing `x` and `y`")
+            guard let target = try target(from: input) else {
+                throw InputError(description: "missing `x` and `y`")
             }
-            let size = await imageSize()
-            guard size.width > 0, size.height > 0 else {
-                return .error("image size unavailable; call `screen_capture` first")
-            }
-            // `x`/`y` are image pixels (the screenshot's grid). The absolute
-            // mouse range maps `0…max` across the full screen on each axis,
-            // so normalizing against the image size lands the cursor on the
-            // same pixel the agent read off the screenshot.
-            let max = Double(absoluteMouseLogicalMax)
-            let lx = Int((Double(x) / Double(size.width) * max).rounded())
-            let ly = Int((Double(y) / Double(size.height) * max).rounded())
-            ledBlinker.advance()
-            do {
-                try client.moveAbsoluteMouse(x: lx, y: ly)
-            } catch {
-                return .error("\(error)")
-            }
-            let capture = await screenCapture(settleDelay)
-            return result("moved to (\(x), \(y))", capture: capture)
+            try await preparePointer(for: nil)
+            try move(to: target)
+            return "moved to \(Self.describe(target))"
 
         case "mouse_click":
             let raw = input["button"]?.stringValue ?? "left"
-            let button: MouseButton
-            switch raw {
-            case "left": button = .left
-            case "right": button = .right
-            case "middle": button = .middle
-            case "back": button = .back
-            case "forward": button = .forward
-            default: return .error("unknown button: \(raw)")
+            guard let button = Self.button(named: raw) else {
+                throw InputError(description: "unknown button: \(raw)")
+            }
+            let target = try target(from: input)
+            try await preparePointer(for: target ?? pointer)
+            if let target {
+                try move(to: target)
+                try await Task.sleep(for: Self.pointerMoveDelay)
             }
             ledBlinker.advance()
-            do {
-                try client.absoluteMouseButton(button, pressed: true)
-                try await Task.sleep(for: .milliseconds(30))
-                try client.absoluteMouseButton(button, pressed: false)
-            } catch {
-                return .error("\(error)")
-            }
-            let capture = await screenCapture(settleDelay)
-            return result("clicked \(raw)", capture: capture)
+            try client.absoluteMouseButton(button, pressed: true)
+            // Always releases, so that a stopped run leaves no button down.
+            try? await Task.sleep(for: Self.keyHoldDelay)
+            try client.absoluteMouseButton(button, pressed: false)
+            didSend(.pointer)
+            return "clicked \(raw)" + (pointer.map { " at \(Self.describe($0))" } ?? "")
 
         case "mouse_scroll":
             let vertical = input["vertical"]?.intValue ?? 0
             let horizontal = input["horizontal"]?.intValue ?? 0
-            ledBlinker.advance()
-            do {
-                try await client.scrollAbsoluteMouse(vertical: vertical, horizontal: horizontal)
-            } catch {
-                return .error("\(error)")
+            let target = try target(from: input)
+            try await preparePointer(for: nil)
+            if let target {
+                try move(to: target)
+                try await Task.sleep(for: Self.pointerMoveDelay)
             }
-            let capture = await screenCapture(settleDelay)
-            return result("scrolled v=\(vertical) h=\(horizontal)", capture: capture)
+            ledBlinker.advance()
+            try await client.scrollAbsoluteMouse(vertical: vertical, horizontal: horizontal)
+            didSend(.pointer)
+            return "scrolled v=\(vertical) h=\(horizontal)"
 
         case "keyboard_tap_key":
-            guard let usageValue = input["usage"]?.intValue,
-                  (0 ... 255).contains(usageValue)
-            else {
-                return .error("missing or out-of-range `usage`")
+            guard let usage = input["usage"]?.intValue.flatMap(UInt8.init(exactly:)) else {
+                throw InputError(description: "missing or out-of-range `usage`")
             }
-            let modifiers = parseModifiers(input["modifiers"])
-            let usage = UInt8(usageValue)
-            ledBlinker.advance()
-            do {
-                if !modifiers.isEmpty {
-                    try client.setModifiers(modifiers)
-                }
-                try client.pressKey(usage: usage)
-                try await Task.sleep(for: .milliseconds(30))
-                try client.releaseKey(usage: usage)
-                if !modifiers.isEmpty {
-                    try client.setModifiers([])
-                }
-            } catch {
-                return .error("\(error)")
-            }
-            let capture = await screenCapture(settleDelay)
-            return result("key \(String(format: "0x%02X", usageValue)) pressed", capture: capture)
+            await prepareKeys()
+            try await tapKey(usage: usage, modifiers: Self.modifiers(from: input["modifiers"]))
+            return "key \(String(format: "0x%02X", usage)) pressed"
 
         case "keyboard_type_text":
             guard let text = input["text"]?.stringValue else {
-                return .error("missing `text`")
+                throw InputError(description: "missing `text`")
             }
-            ledBlinker.advance()
-            do {
-                try await client.type(text)
-            } catch {
-                return .error("\(error)")
+            try Self.validate(text)
+            await prepareKeys()
+            try await type(text)
+            return "typed \(text.count) chars"
+
+        case "keyboard_toggle_software_keyboard":
+            await prepareKeys()
+            if needsEject {
+                try await ejectIfNeeded()
+            } else {
+                ledBlinker.advance()
+                try await client.tapEjectKey()
+                didSend(.pointer)
             }
-            let capture = await screenCapture(settleDelay)
-            return result("typed \(text.count) chars", capture: capture)
+            return "software keyboard toggled"
 
         case "keyboard_send_shortcut":
-            guard let raw = input["shortcut"]?.stringValue else {
-                return .error("missing `shortcut`")
-            }
+            let raw = input["shortcut"]?.stringValue ?? ""
             guard let shortcut = KeyboardCommand(rawValue: raw) else {
-                return .error("unknown shortcut: \(raw)")
+                throw InputError(description: "unknown shortcut: \(raw)")
             }
-            let (usage, modifiers) = shortcut.keyEvent
-            ledBlinker.advance()
-            do {
-                if !modifiers.isEmpty {
-                    try client.setModifiers(modifiers)
-                }
-                try client.pressKey(usage: usage)
-                try await Task.sleep(for: .milliseconds(30))
-                try client.releaseKey(usage: usage)
-                if !modifiers.isEmpty {
-                    try client.setModifiers([])
-                }
-            } catch {
-                return .error("\(error)")
+            await prepareKeys()
+            try await send(shortcut)
+            return "shortcut \(raw) sent"
+
+        case "open_app":
+            guard let name = input["name"]?.stringValue, !name.isEmpty else {
+                throw InputError(description: "missing `name`")
             }
-            let capture = await screenCapture(settleDelay)
-            return result("shortcut \(shortcut.rawValue) sent", capture: capture)
+            try Self.validate(name)
+            await prepareKeys()
+            try await send(.spotlight)
+            await settle()
+            try await type(name)
+            await settle()
+            try await tapKey(usage: Self.returnUsage, modifiers: [])
+            return "opened the top Spotlight result for \(name)"
 
         default:
-            return .error("unknown tool: \(name)")
+            throw InputError(description: "unknown tool: \(name)")
         }
     }
 
-    private func result(_ action: String, capture: CapturedScreen?) -> ToolOutput {
-        guard let capture else {
-            return .error("screen unavailable; \(action)")
+    // MARK: - Input
+
+    private static let returnUsage: UInt8 = 0x28
+
+    private func didSend(_ kind: InputKind) {
+        pendingInput = (kind, .now)
+        if kind == .keys {
+            needsEject = true
         }
-        let iw = Int(capture.imageSize.width.rounded())
-        let ih = Int(capture.imageSize.height.rounded())
-        let prefix = "image \(iw)×\(ih)"
-        print("[ScreenCapture] action=\(action) bytes=\(capture.pngData.count) hash=\(capture.pngData.hashValue)")
-        let image = ToolOutputImage(data: capture.pngData, mediaType: "image/png")
-        return .ok("\(prefix); \(action)", image: image)
     }
 
-    private func parseModifiers(_ input: JSONValue?) -> KeyboardModifier {
-        guard let array = input?.arrayValue else {
-            return []
+    private func settle() async {
+        guard let pendingInput else {
+            return
         }
+        await settleScreen(pendingInput.time)
+        self.pendingInput = nil
+    }
+
+    private func ejectIfNeeded() async throws {
+        guard needsEject else {
+            return
+        }
+        needsEject = false
+        try await client.tapEjectKey()
+        pendingInput = (.keys, .now)
+    }
+
+    /// Lets the screen react to the earlier input of the same response, and
+    /// makes sure that the model's coordinates still point at what it saw.
+    private func preparePointer(for target: CGPoint?) async throws {
+        try await ejectIfNeeded()
+        guard pendingInput != nil else {
+            return
+        }
+        await settle()
+        guard let target else {
+            return
+        }
+        guard let seenScreen,
+              let screen = await captureScreen(),
+              screen.matches(
+                  seenScreen,
+                  around: target,
+                  ignoring: [pointer, seenPointer].compactMap(\.self)
+              )
+        else {
+            throw InputError(
+                description: "Not executed, because the screen changed at \(Self.describe(target)). Look at the screenshot and plan again."
+            )
+        }
+    }
+
+    /// A click may still be moving the focus. Consecutive keys need no wait.
+    private func prepareKeys() async {
+        if pendingInput?.kind == .pointer {
+            await settle()
+        }
+    }
+
+    private func move(to target: CGPoint) throws {
+        guard let seenScreen else {
+            throw InputError(description: "screen unavailable")
+        }
+        // `target` is in screenshot pixels. The absolute mouse range covers the
+        // full screen on each axis.
+        let maxValue = Double(absoluteMouseLogicalMax)
+        ledBlinker.advance()
+        try client.moveAbsoluteMouse(
+            x: Int((target.x / Double(seenScreen.width) * maxValue).rounded()),
+            y: Int((target.y / Double(seenScreen.height) * maxValue).rounded())
+        )
+        pointer = target
+        didSend(.pointer)
+    }
+
+    private func tapKey(usage: UInt8, modifiers: KeyboardModifier) async throws {
+        ledBlinker.advance()
+        if !modifiers.isEmpty {
+            try client.setModifiers(modifiers)
+        }
+        try client.pressKey(usage: usage)
+        // Always releases, so that a stopped run leaves no key down.
+        try? await Task.sleep(for: Self.keyHoldDelay)
+        try client.releaseKey(usage: usage)
+        if !modifiers.isEmpty {
+            try client.setModifiers([])
+        }
+        // The firmware sends only its current state on each USB poll, so an
+        // immediate next key would merge with this release.
+        try await Task.sleep(for: Self.keyHoldDelay)
+        didSend(.keys)
+    }
+
+    private func send(_ shortcut: KeyboardCommand) async throws {
+        let (usage, modifiers) = shortcut.keyEvent
+        try await tapKey(usage: usage, modifiers: modifiers)
+    }
+
+    private func type(_ text: String) async throws {
+        ledBlinker.advance()
+        try await client.type(text)
+        didSend(.keys)
+    }
+
+    // MARK: - Arguments
+
+    private func target(from input: JSONValue) throws -> CGPoint? {
+        switch (input["x"]?.doubleValue, input["y"]?.doubleValue) {
+        case (nil, nil):
+            return nil
+        case (let x?, let y?):
+            guard let seenScreen else {
+                throw InputError(description: "screen unavailable")
+            }
+            guard (0 ... Double(seenScreen.width)).contains(x),
+                  (0 ... Double(seenScreen.height)).contains(y)
+            else {
+                throw InputError(
+                    description: "coordinates are outside the \(seenScreen.width)×\(seenScreen.height) image"
+                )
+            }
+            return CGPoint(x: x, y: y)
+        default:
+            throw InputError(description: "`x` and `y` must be given together")
+        }
+    }
+
+    private static func validate(_ text: String) throws {
+        let unsupported = text.filter { !Client.canType($0) }
+        guard unsupported.isEmpty else {
+            throw InputError(
+                description: "Nothing typed. The keyboard cannot send: \(unsupported). Tap these on the software keyboard."
+            )
+        }
+    }
+
+    private static func describe(_ point: CGPoint) -> String {
+        "(\(Int(point.x)), \(Int(point.y)))"
+    }
+
+    private static func button(named name: String) -> MouseButton? {
+        switch name {
+        case "left": .left
+        case "right": .right
+        case "middle": .middle
+        case "back": .back
+        case "forward": .forward
+        default: nil
+        }
+    }
+
+    private static func modifiers(from input: JSONValue?) -> KeyboardModifier {
         var modifiers: KeyboardModifier = []
-        for item in array {
+        for item in input?.arrayValue ?? [] {
             switch item.stringValue {
             case "ctrl":
                 modifiers.insert(.leftControl)

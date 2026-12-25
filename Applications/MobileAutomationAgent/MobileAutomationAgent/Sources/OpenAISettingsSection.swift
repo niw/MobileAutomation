@@ -58,6 +58,8 @@ struct OpenAISettingsSection: View {
         } footer: {
             Text("Uses the Responses API endpoint (v1/responses).")
         }
+
+        ModelSpeedSection(supportsFastMode: true)
     }
 }
 

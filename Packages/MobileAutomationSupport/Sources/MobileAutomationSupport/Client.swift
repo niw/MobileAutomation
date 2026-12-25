@@ -333,7 +333,7 @@ public final class Client: Sendable {
 
     public func type(
         _ text: String,
-        perKeyDelay: Duration = .milliseconds(60)
+        perKeyDelay: Duration = .milliseconds(20)
     ) async throws {
         for character in text {
             guard let event = Self.keyEvent(for: character) else {
@@ -357,6 +357,11 @@ public final class Client: Sendable {
         var withShift: Bool
     }
 
+    /// Whether `type` can send `character`. It skips any other character.
+    public static func canType(_ character: Character) -> Bool {
+        keyEvent(for: character) != nil
+    }
+
     private static func keyEvent(for character: Character) -> KeyEvent? {
         guard character.isASCII, let scalar = character.unicodeScalars.first?.value else {
             return nil
@@ -366,10 +371,23 @@ public final class Client: Sendable {
             return KeyEvent(usage: UInt8(scalar - 0x61) + 0x04, withShift: false)
         case 0x41 ... 0x5A:
             return KeyEvent(usage: UInt8(scalar - 0x41) + 0x04, withShift: true)
+        case 0x31 ... 0x39:
+            return KeyEvent(usage: UInt8(scalar - 0x31) + 0x1E, withShift: false)
         default:
             break
         }
+        // Only the punctuation that US and Japanese layouts share.
         switch character {
+        case "0":
+            return KeyEvent(usage: 0x27, withShift: false)
+        case "-":
+            return KeyEvent(usage: 0x2D, withShift: false)
+        case ",":
+            return KeyEvent(usage: 0x36, withShift: false)
+        case ".":
+            return KeyEvent(usage: 0x37, withShift: false)
+        case "/":
+            return KeyEvent(usage: 0x38, withShift: false)
         case " ":
             return KeyEvent(usage: 0x2C, withShift: false)
         case "\n":

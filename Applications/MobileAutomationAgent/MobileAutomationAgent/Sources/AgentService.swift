@@ -29,7 +29,8 @@ enum TurnEntry: Identifiable {
     case userGoal(id: UInt64, text: String)
     case assistantText(id: UInt64, text: String)
     case toolUse(id: UInt64, useId: String, name: String, input: JSONValue)
-    case toolResult(id: UInt64, useId: String, name: String, content: String, isError: Bool, image: UIImage?)
+    case toolResult(id: UInt64, useId: String, name: String, content: String, isError: Bool)
+    case observation(id: UInt64, content: String, isError: Bool, image: UIImage?)
     case finished(id: UInt64, summary: String?, success: Bool?, stopReason: String)
     case error(id: UInt64, message: String)
 
@@ -38,7 +39,8 @@ enum TurnEntry: Identifiable {
         case .userGoal(let id, _),
              .assistantText(let id, _),
              .toolUse(let id, _, _, _),
-             .toolResult(let id, _, _, _, _, _),
+             .toolResult(let id, _, _, _, _),
+             .observation(let id, _, _, _),
              .finished(let id, _, _, _),
              .error(let id, _):
             id
@@ -46,9 +48,9 @@ enum TurnEntry: Identifiable {
     }
 }
 
-typealias ScreenCapture = @Sendable (Duration) async -> CapturedScreen?
+typealias ScreenCapture = @Sendable () async -> ScreenBitmap?
 
-typealias ImageSizeProvider = @Sendable () async -> CGSize
+typealias ScreenSettle = @Sendable (ContinuousClock.Instant) async -> Void
 
 @MainActor
 protocol AgentServiceProtocol: AnyObject, Observable {
@@ -168,10 +170,10 @@ final class AgentService: AgentServiceProtocol {
     }
 
     @ObservationIgnored
-    private let screenCapture: ScreenCapture
+    private let captureScreen: ScreenCapture
 
     @ObservationIgnored
-    private let imageSize: ImageSizeProvider
+    private let settleScreen: ScreenSettle
 
     @ObservationIgnored
     private var client: Client?
@@ -188,9 +190,9 @@ final class AgentService: AgentServiceProtocol {
     @ObservationIgnored
     private let liveActivity = LiveActivityManager()
 
-    init(screenCapture: @escaping ScreenCapture, imageSize: @escaping ImageSizeProvider) {
-        self.screenCapture = screenCapture
-        self.imageSize = imageSize
+    init(captureScreen: @escaping ScreenCapture, settleScreen: @escaping ScreenSettle) {
+        self.captureScreen = captureScreen
+        self.settleScreen = settleScreen
     }
 
     func connect() {
@@ -259,7 +261,10 @@ final class AgentService: AgentServiceProtocol {
                 tools: tools,
                 options: AgentCompletionOptions(
                     model: Configuration.anthropicModel,
-                    maxTokens: Configuration.agentMaxTokens
+                    maxTokens: Configuration.agentMaxTokens,
+                    effort: Configuration.effort.value,
+                    isFast: Configuration.isFastModeEnabled
+                        && Configuration.supportsFastMode(anthropicModel: Configuration.anthropicModel)
                 ),
                 maxSteps: Configuration.agentMaxSteps
             )
@@ -274,7 +279,9 @@ final class AgentService: AgentServiceProtocol {
                 tools: tools,
                 options: AgentCompletionOptions(
                     model: Configuration.openaiModel,
-                    maxTokens: Configuration.agentMaxTokens
+                    maxTokens: Configuration.agentMaxTokens,
+                    effort: Configuration.effort.value,
+                    isFast: Configuration.isFastModeEnabled
                 ),
                 maxSteps: Configuration.agentMaxSteps
             )
@@ -298,8 +305,8 @@ final class AgentService: AgentServiceProtocol {
         ledBlinker = blinker
         let dispatcher = AgentToolDispatcher(
             client: client,
-            screenCapture: screenCapture,
-            imageSize: imageSize,
+            captureScreen: captureScreen,
+            settleScreen: settleScreen,
             ledBlinker: blinker
         )
         let events = runner.run(goal: trimmedGoal, dispatcher: dispatcher)
@@ -332,19 +339,26 @@ final class AgentService: AgentServiceProtocol {
             transcript.append(.toolUse(id: nextID(), useId: useId, name: name, input: input))
             liveActivity.update(statusText: name, lastUpdate: nil)
         case .toolResult(let useId, let name, let output):
-            let image = output.image.flatMap { UIImage(data: $0.data) }
             transcript.append(
                 .toolResult(
                     id: nextID(),
                     useId: useId,
                     name: name,
                     content: output.content,
-                    isError: output.isError,
-                    image: image
+                    isError: output.isError
                 )
             )
             let statusText = output.isError ? "\(name) ✗" : "\(name) →"
             liveActivity.update(statusText: statusText, lastUpdate: output.content)
+        case .observation(let output):
+            transcript.append(
+                .observation(
+                    id: nextID(),
+                    content: output.content,
+                    isError: output.isError,
+                    image: output.image.flatMap { UIImage(data: $0.data) }
+                )
+            )
         case .finished(let reason, let summary, let success):
             transcript.append(
                 .finished(
@@ -426,32 +440,20 @@ final class PreviewAgentService: AgentServiceProtocol {
     static var sampleTranscript: [TurnEntry] {
         [
             .userGoal(id: 1, text: "Open Settings and toggle Wi-Fi."),
-            .assistantText(id: 2, text: "Moving to the Settings icon at (100, 400)."),
+            .assistantText(id: 2, text: "Opening Settings at (100, 400)."),
             .toolUse(
                 id: 3, useId: "tu_1",
-                name: "mouse_move_to",
+                name: "mouse_click",
                 input: .object(["x": .int(100), "y": .int(400)])
             ),
             .toolResult(
                 id: 4, useId: "tu_1",
-                name: "mouse_move_to",
-                content: "image 642×1389; moved to (100, 400)",
-                isError: false,
-                image: nil
-            ),
-            .toolUse(
-                id: 5, useId: "tu_2",
                 name: "mouse_click",
-                input: .object(["button": .string("left")])
+                content: "clicked left at (100, 400)",
+                isError: false
             ),
-            .toolResult(
-                id: 6, useId: "tu_2",
-                name: "mouse_click",
-                content: "image 642×1389; clicked left",
-                isError: false,
-                image: nil
-            ),
-            .finished(id: 7, summary: "Toggled Wi-Fi off.", success: true, stopReason: "endTurn"),
+            .observation(id: 5, content: "image 642×1389", isError: false, image: nil),
+            .finished(id: 6, summary: "Toggled Wi-Fi off.", success: true, stopReason: "endTurn"),
         ]
     }
 }

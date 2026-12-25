@@ -7,13 +7,9 @@
 
 import Foundation
 
-public enum OpenAIClientError: Error, Sendable {
-    case malformedFunctionArguments(String)
-}
-
 /// `AgentClient` implementation that talks to the OpenAI Responses API
-/// (`POST /v1/responses`) over plain `URLSession`. Used through
-/// `RemoteAgentRunner` exactly like `AnthropicClient`.
+/// (`/v1/responses`) over plain `URLSession`. Used through
+/// `RemoteAgentRunner` exactly like `AnthropicClient`. Create one for each run.
 ///
 /// Responses API differs from the older Chat Completions API in two ways
 /// that matter here:
@@ -22,12 +18,18 @@ public enum OpenAIClientError: Error, Sendable {
 ///   messages, not nested inside them.
 /// - Function-call `arguments` are a JSON-encoded *string* in both
 ///   directions, not a nested JSON object.
+///
+/// Requests go over one WebSocket that stays open during the run, where each
+/// turn sends only the new items. Without a working socket, they go over HTTP
+/// with the full history.
 public struct OpenAIClient: AgentClient {
     public var apiKey: String
     public var endpoint: URL
     public var organization: String?
     public var urlSession: URLSession
     public var maxRetries: Int
+
+    private var connection: OpenAIWebSocketConnection
 
     public init(
         apiKey: String,
@@ -41,266 +43,240 @@ public struct OpenAIClient: AgentClient {
         self.organization = organization
         self.urlSession = urlSession
         self.maxRetries = maxRetries
+        connection = OpenAIWebSocketConnection(
+            request: Self.request(endpoint: endpoint, apiKey: apiKey, organization: organization),
+            urlSession: urlSession
+        )
     }
 
-    public func complete(
+    public func prepare() async {
+        await connection.connect()
+    }
+
+    public func stream(
         system: String,
         messages: [AgentMessage],
         tools: [AgentTool],
         options: AgentCompletionOptions
-    ) async throws -> AgentResponse {
-        let body = RequestBody(
-            model: options.model,
-            input: messages.flatMap(Self.toInputItems),
-            instructions: system.isEmpty ? nil : system,
-            tools: tools.isEmpty ? nil : tools.map(Self.toAPITool),
-            maxOutputTokens: options.maxTokens,
-            temperature: options.temperature
-        )
+    ) -> AsyncThrowingStream<AgentStreamEvent, any Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task.detached {
+                do {
+                    try await receive(
+                        system: system,
+                        messages: messages,
+                        body: Self.body(tools: tools, options: options),
+                        continuation: continuation
+                    )
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+            }
+        }
+    }
 
-        var request = URLRequest(url: endpoint)
+    private func receive(
+        system: String,
+        messages: [AgentMessage],
+        body: [String: JSONValue],
+        continuation: AsyncThrowingStream<AgentStreamEvent, any Error>.Continuation
+    ) async throws {
+        // The second attempt opens a new socket and sends the full history.
+        for _ in 0 ..< 2 {
+            guard await connection.isAvailable else {
+                break
+            }
+            var accumulator = ResponseAccumulator()
+            do {
+                var body = body
+                if let previous = await connection.previousResponse {
+                    body["previous_response_id"] = .string(previous.id)
+                    body["input"] = .array(messages[previous.messageCount...].flatMap(Self.items))
+                } else {
+                    body["input"] = .array(Self.input(system: system, messages: messages))
+                }
+                body["type"] = .string("response.create")
+                try await connection.send(.object(body))
+                while true {
+                    let event = try await connection.receive()
+                    guard let streamEvent = try accumulator.append(event) else {
+                        continue
+                    }
+                    if case .completed = streamEvent {
+                        // The response itself follows `messages` in the history.
+                        await connection.complete(
+                            responseID: accumulator.responseID,
+                            messageCount: messages.count + 1
+                        )
+                        continuation.yield(streamEvent)
+                        return
+                    }
+                    continuation.yield(streamEvent)
+                }
+            } catch {
+                await connection.fail()
+                try Task.checkCancellation()
+                // The runner may have acted on the content, so a retry could
+                // repeat its input.
+                guard accumulator.isEmpty else {
+                    throw error
+                }
+            }
+        }
+
+        var body = body
+        body["input"] = .array(Self.input(system: system, messages: messages))
+        body["stream"] = .bool(true)
+        var request = Self.request(endpoint: endpoint, apiKey: apiKey, organization: organization)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let events = urlSession.serverSentEvents(
+            for: JSONValue.object(body),
+            using: request,
+            maxRetries: maxRetries
+        )
+        var accumulator = ResponseAccumulator()
+        for try await event in events {
+            if let streamEvent = try accumulator.append(event) {
+                continuation.yield(streamEvent)
+            }
+        }
+    }
+
+    // MARK: - Request
+
+    private static func request(endpoint: URL, apiKey: String, organization: String?) -> URLRequest {
+        var request = URLRequest(url: endpoint)
+        request.timeoutInterval = 120
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         if let organization {
             request.setValue(organization, forHTTPHeaderField: "OpenAI-Organization")
         }
-
-        let decoded: ResponseBody = try await urlSession.data(
-            for: body,
-            using: request,
-            maxRetries: maxRetries
-        )
-        return try Self.fromAPIResponse(decoded)
+        return request
     }
 
-    // MARK: - API mapping
-
-    fileprivate struct RequestBody: Encodable {
-        var model: String
-        var input: [APIInputItem]
-        var instructions: String?
-        var tools: [APITool]?
-        var maxOutputTokens: Int?
-        var temperature: Double?
-
-        enum CodingKeys: String, CodingKey {
-            case model
-            case input
-            case instructions
-            case tools
-            case maxOutputTokens = "max_output_tokens"
-            case temperature
+    private static func body(
+        tools: [AgentTool],
+        options: AgentCompletionOptions
+    ) -> [String: JSONValue] {
+        var body: [String: JSONValue] = [
+            "model": .string(options.model),
+            "max_output_tokens": .int(options.maxTokens),
+            // Keeps screenshots from being stored on the server.
+            "store": .bool(false),
+        ]
+        if !tools.isEmpty {
+            body["tools"] = .array(tools.map(tool))
         }
-    }
-
-    fileprivate struct APITool: Encodable {
-        var type: String = "function"
-        var name: String
-        var description: String
-        var parameters: JSONValue
-    }
-
-    fileprivate enum APIInputItem: Codable {
-        case message(role: String, content: [APIContentBlock])
-        case functionCall(callId: String, name: String, arguments: String)
-        case functionCallOutput(callId: String, output: String)
-
-        enum CodingKeys: String, CodingKey {
-            case type
-            case role
-            case content
-            case callId = "call_id"
-            case name
-            case arguments
-            case output
+        if let temperature = options.temperature {
+            body["temperature"] = .double(temperature)
         }
+        if let effort = options.effort {
+            body["reasoning"] = .object(["effort": .string(effort.rawValue)])
+        }
+        if options.isFast {
+            body["service_tier"] = .string("fast")
+        }
+        return body
+    }
 
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            let type = try container.decodeIfPresent(String.self, forKey: .type)
-            switch type {
-            case "function_call":
-                let callId = try container.decode(String.self, forKey: .callId)
-                let name = try container.decode(String.self, forKey: .name)
-                let arguments = try container.decode(String.self, forKey: .arguments)
-                self = .functionCall(callId: callId, name: name, arguments: arguments)
-            case "function_call_output":
-                let callId = try container.decode(String.self, forKey: .callId)
-                let output = try container.decode(String.self, forKey: .output)
-                self = .functionCallOutput(callId: callId, output: output)
-            default:
-                let role = try container.decode(String.self, forKey: .role)
-                let content = try container.decode([APIContentBlock].self, forKey: .content)
-                self = .message(role: role, content: content)
+    private static func tool(_ tool: AgentTool) -> JSONValue {
+        .object([
+            "type": .string("function"),
+            "name": .string(tool.name),
+            "description": .string(tool.description),
+            "parameters": tool.inputSchema,
+            "strict": .bool(false),
+        ])
+    }
+
+    private static func input(system: String, messages: [AgentMessage]) -> [JSONValue] {
+        var input: [JSONValue] = []
+        if !system.isEmpty {
+            // Top-level `instructions` are never cached since GPT-6.2.
+            input.append(message(role: "developer", content: [text(system)]))
+        }
+        return input + messages.flatMap(items)
+    }
+
+    private static func message(role: String, content: [JSONValue]) -> JSONValue {
+        .object([
+            "type": .string("message"),
+            "role": .string(role),
+            "content": .array(content),
+        ])
+    }
+
+    private static func text(_ text: String, type: String = "input_text") -> JSONValue {
+        .object(["type": .string(type), "text": .string(text)])
+    }
+
+    private static func image(_ image: ToolOutputImage) -> JSONValue {
+        .object([
+            "type": .string("input_image"),
+            "image_url": .string("data:\(image.mediaType);base64,\(image.data.base64EncodedString())"),
+            // The other detail levels may downscale the image, which shifts the
+            // pixel coordinates that the model reads off it.
+            "detail": .string("original"),
+        ])
+    }
+
+    private static func items(_ message: AgentMessage) -> [JSONValue] {
+        if let providerContent = message.providerContent {
+            return providerContent
+        }
+        var items: [JSONValue] = []
+        var blocks: [JSONValue] = []
+
+        func flushBlocks() {
+            if !blocks.isEmpty {
+                items.append(Self.message(role: message.role.rawValue, content: blocks))
+                blocks.removeAll()
             }
         }
 
-        func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            switch self {
-            case .message(let role, let content):
-                try container.encode("message", forKey: .type)
-                try container.encode(role, forKey: .role)
-                try container.encode(content, forKey: .content)
-            case .functionCall(let callId, let name, let arguments):
-                try container.encode("function_call", forKey: .type)
-                try container.encode(callId, forKey: .callId)
-                try container.encode(name, forKey: .name)
-                try container.encode(arguments, forKey: .arguments)
-            case .functionCallOutput(let callId, let output):
-                try container.encode("function_call_output", forKey: .type)
-                try container.encode(callId, forKey: .callId)
-                try container.encode(output, forKey: .output)
-            }
-        }
-    }
-
-    fileprivate enum APIContentBlock: Codable {
-        case inputText(String)
-        case outputText(String)
-
-        enum CodingKeys: String, CodingKey {
-            case type
-            case text
-        }
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            let type = try container.decode(String.self, forKey: .type)
-            let text = try container.decode(String.self, forKey: .text)
-            switch type {
-            case "input_text":
-                self = .inputText(text)
-            case "output_text":
-                self = .outputText(text)
-            default:
-                throw DecodingError.dataCorruptedError(
-                    forKey: .type,
-                    in: container,
-                    debugDescription: "Unknown content block type: \(type)"
-                )
-            }
-        }
-
-        func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            switch self {
-            case .inputText(let text):
-                try container.encode("input_text", forKey: .type)
-                try container.encode(text, forKey: .text)
-            case .outputText(let text):
-                try container.encode("output_text", forKey: .type)
-                try container.encode(text, forKey: .text)
-            }
-        }
-    }
-
-    fileprivate struct ResponseBody: Decodable {
-        var output: [APIOutputItem]
-        var status: String?
-        var incompleteDetails: IncompleteDetails?
-
-        enum CodingKeys: String, CodingKey {
-            case output
-            case status
-            case incompleteDetails = "incomplete_details"
-        }
-    }
-
-    fileprivate struct IncompleteDetails: Decodable {
-        var reason: String?
-    }
-
-    fileprivate enum APIOutputItem: Decodable {
-        case message(id: String?, role: String, content: [APIContentBlock])
-        case functionCall(id: String?, callId: String, name: String, arguments: String)
-        case other
-
-        enum CodingKeys: String, CodingKey {
-            case type
-            case id
-            case role
-            case content
-            case callId = "call_id"
-            case name
-            case arguments
-        }
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            let type = try container.decode(String.self, forKey: .type)
-            switch type {
-            case "message":
-                let id = try container.decodeIfPresent(String.self, forKey: .id)
-                let role = try container.decode(String.self, forKey: .role)
-                let content = try container.decode([APIContentBlock].self, forKey: .content)
-                self = .message(id: id, role: role, content: content)
-            case "function_call":
-                let id = try container.decodeIfPresent(String.self, forKey: .id)
-                let callId = try container.decode(String.self, forKey: .callId)
-                let name = try container.decode(String.self, forKey: .name)
-                let arguments = try container.decode(String.self, forKey: .arguments)
-                self = .functionCall(id: id, callId: callId, name: name, arguments: arguments)
-            default:
-                // Reasoning / refusal / unknown output items get skipped — we
-                // only surface user-visible text and tool calls.
-                self = .other
-            }
-        }
-    }
-
-    fileprivate static func toAPITool(_ tool: AgentTool) -> APITool {
-        APITool(
-            name: tool.name,
-            description: tool.description,
-            parameters: tool.inputSchema
-        )
-    }
-
-    fileprivate static func toInputItems(_ message: AgentMessage) -> [APIInputItem] {
-        var items: [APIInputItem] = []
-        var textBlocks: [APIContentBlock] = []
-        let roleString = message.role == .user ? "user" : "assistant"
-
-        func flushText() {
-            if !textBlocks.isEmpty {
-                items.append(.message(role: roleString, content: textBlocks))
-                textBlocks.removeAll()
-            }
-        }
-
-        for block in message.content {
-            switch block {
+        for content in message.content {
+            switch content {
             case .text(let text):
-                switch message.role {
-                case .user:
-                    textBlocks.append(.inputText(text))
-                case .assistant:
-                    textBlocks.append(.outputText(text))
-                }
-            case .toolUse(let id, let name, let input):
-                flushText()
-                items.append(
-                    .functionCall(
-                        callId: id,
-                        name: name,
-                        arguments: encodeArguments(input)
-                    )
+                blocks.append(
+                    Self.text(text, type: message.role == .user ? "input_text" : "output_text")
                 )
-            case .toolResult(let id, let content, _, _):
-                // Responses API has no native image-in-tool-result; drop the
-                // image for OpenAI for now. TODO: emit a follow-up user
-                // message with an input_image block.
-                flushText()
-                items.append(.functionCallOutput(callId: id, output: content))
+            case .image(let image):
+                blocks.append(Self.image(image))
+            case .toolUse(let id, let name, let input):
+                flushBlocks()
+                items.append(
+                    .object([
+                        "type": .string("function_call"),
+                        "call_id": .string(id),
+                        "name": .string(name),
+                        "arguments": .string(encodeArguments(input)),
+                    ])
+                )
+            case .toolResult(let id, let content, _, let image):
+                flushBlocks()
+                var output = [text(content)]
+                if let image {
+                    output.append(Self.image(image))
+                }
+                items.append(
+                    .object([
+                        "type": .string("function_call_output"),
+                        "call_id": .string(id),
+                        "output": .array(output),
+                    ])
+                )
             }
         }
-        flushText()
+        flushBlocks()
         return items
     }
 
-    fileprivate static func encodeArguments(_ input: JSONValue) -> String {
+    private static func encodeArguments(_ input: JSONValue) -> String {
         // The Responses API expects function-call arguments as a JSON-encoded
         // string. Fall back to an empty object so the round-trip stays valid.
         guard let data = try? JSONEncoder().encode(input),
@@ -311,42 +287,87 @@ public struct OpenAIClient: AgentClient {
         return string
     }
 
-    fileprivate static func decodeArguments(_ raw: String) throws -> JSONValue {
-        guard let data = raw.data(using: .utf8) else {
-            throw OpenAIClientError.malformedFunctionArguments(raw)
+    // MARK: - Response
+
+    /// Collects the output items of a streamed response. The events are the same
+    /// over WebSocket and HTTP.
+    private struct ResponseAccumulator {
+        private(set) var responseID: String?
+        private var items: [JSONValue] = []
+        private var content: [AgentContent] = []
+
+        var isEmpty: Bool {
+            items.isEmpty
         }
-        return try JSONDecoder().decode(JSONValue.self, from: data)
-    }
 
-    fileprivate static func fromAPIResponse(_ response: ResponseBody) throws -> AgentResponse {
-        var content: [AgentContent] = []
-        var hasFunctionCall = false
-
-        for item in response.output {
-            switch item {
-            case .message(_, _, let blocks):
-                for block in blocks {
-                    if case .outputText(let text) = block {
-                        content.append(.text(text))
-                    }
+        mutating func append(_ event: JSONValue) throws -> AgentStreamEvent? {
+            switch event["type"]?.stringValue {
+            case "response.output_item.done":
+                guard let item = event["item"] else {
+                    return nil
                 }
-            case .functionCall(_, let callId, let name, let arguments):
-                hasFunctionCall = true
-                let input = (try? Self.decodeArguments(arguments)) ?? .object([:])
-                content.append(.toolUse(id: callId, name: name, input: input))
-            case .other:
-                continue
+                items.append(item)
+                guard let content = Self.content(of: item) else {
+                    return nil
+                }
+                self.content.append(content)
+                return .content(content)
+            case "response.completed":
+                responseID = event["response"]?["id"]?.stringValue
+                let hasToolUse = content.contains { content in
+                    if case .toolUse = content {
+                        return true
+                    }
+                    return false
+                }
+                return completed(hasToolUse ? .toolUse : .endTurn)
+            case "response.incomplete":
+                responseID = event["response"]?["id"]?.stringValue
+                let reason = event["response"]?["incomplete_details"]?["reason"]?.stringValue
+                return completed(
+                    reason == "max_output_tokens" ? .maxTokens : .other(reason ?? "incomplete")
+                )
+            case "response.failed":
+                throw Self.error(event["response"]?["error"])
+            case "error":
+                throw Self.error(event["error"] ?? event)
+            default:
+                return nil
             }
         }
 
-        let stopReason: AgentStopReason = if response.incompleteDetails?.reason == "max_output_tokens" {
-            .maxTokens
-        } else if hasFunctionCall {
-            .toolUse
-        } else {
-            .endTurn
+        private func completed(_ stopReason: AgentStopReason) -> AgentStreamEvent {
+            .completed(
+                AgentResponse(content: content, stopReason: stopReason, providerContent: items)
+            )
         }
 
-        return AgentResponse(content: content, stopReason: stopReason)
+        private static func error(_ error: JSONValue?) -> any Error {
+            URLSessionExtensionError.errorEvent(error?["message"]?.stringValue ?? "unknown")
+        }
+
+        private static func content(of item: JSONValue) -> AgentContent? {
+            switch item["type"]?.stringValue {
+            case "message":
+                let texts = (item["content"]?.arrayValue ?? []).compactMap { block in
+                    block["type"]?.stringValue == "output_text" ? block["text"]?.stringValue : nil
+                }
+                return .text(texts.joined(separator: "\n"))
+            case "function_call":
+                // An incomplete call was cut off by `max_output_tokens`.
+                guard item["status"]?.stringValue != "incomplete" else {
+                    return nil
+                }
+                let arguments = Data((item["arguments"]?.stringValue ?? "").utf8)
+                return .toolUse(
+                    id: item["call_id"]?.stringValue ?? "",
+                    name: item["name"]?.stringValue ?? "",
+                    // Not an object, so that no tool runs with default arguments.
+                    input: (try? JSONDecoder().decode(JSONValue.self, from: arguments)) ?? .null
+                )
+            default:
+                return nil
+            }
+        }
     }
 }

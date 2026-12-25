@@ -30,286 +30,237 @@ public struct AnthropicClient: AgentClient {
         self.maxRetries = maxRetries
     }
 
-    public func complete(
+    public func stream(
         system: String,
         messages: [AgentMessage],
         tools: [AgentTool],
         options: AgentCompletionOptions
-    ) async throws -> AgentResponse {
-        let body = RequestBody(
-            model: options.model,
-            maxTokens: options.maxTokens,
-            temperature: options.temperature,
-            system: system.isEmpty ? nil : system,
-            tools: tools.isEmpty ? nil : tools.map(Self.toAPITool),
-            messages: messages.map(Self.toAPIMessage)
-        )
+    ) -> AsyncThrowingStream<AgentStreamEvent, any Error> {
+        var body: [String: JSONValue] = [
+            "model": .string(options.model),
+            "max_tokens": .int(options.maxTokens),
+            "stream": .bool(true),
+            // Caches everything up to the last block, so that each turn only
+            // processes what the previous one didn't have.
+            "cache_control": .object(["type": .string("ephemeral")]),
+            "messages": .array(messages.map(Self.message)),
+        ]
+        if !system.isEmpty {
+            body["system"] = .string(system)
+        }
+        if !tools.isEmpty {
+            body["tools"] = .array(tools.map(Self.tool))
+        }
+        if let temperature = options.temperature {
+            body["temperature"] = .double(temperature)
+        }
+        if let effort = options.effort {
+            body["output_config"] = .object(["effort": .string(effort.rawValue)])
+        }
+        if options.isFast {
+            body["speed"] = .string("fast")
+        }
 
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
+        request.timeoutInterval = 120
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.setValue(apiKey, forHTTPHeaderField: "x-api-key")
         request.setValue(anthropicVersion, forHTTPHeaderField: "anthropic-version")
 
-        let decoded: ResponseBody = try await urlSession.data(
-            for: body,
+        let events = urlSession.serverSentEvents(
+            for: JSONValue.object(body),
             using: request,
             maxRetries: maxRetries
         )
-        return Self.fromAPIResponse(decoded)
-    }
-
-    // MARK: - API mapping
-
-    fileprivate struct RequestBody: Encodable {
-        var model: String
-        var maxTokens: Int
-        var temperature: Double?
-        var system: String?
-        var tools: [APITool]?
-        var messages: [APIMessage]
-
-        enum CodingKeys: String, CodingKey {
-            case model
-            case maxTokens = "max_tokens"
-            case temperature
-            case system
-            case tools
-            case messages
-        }
-    }
-
-    fileprivate struct APITool: Encodable {
-        var name: String
-        var description: String
-        var inputSchema: JSONValue
-
-        enum CodingKeys: String, CodingKey {
-            case name
-            case description
-            case inputSchema = "input_schema"
-        }
-    }
-
-    fileprivate struct APIMessage: Codable {
-        var role: String
-        var content: [APIContentBlock]
-    }
-
-    fileprivate enum APIContentBlock: Codable {
-        case text(String)
-        case toolUse(id: String, name: String, input: JSONValue)
-        case toolResult(toolUseId: String, content: [APIToolResultContent], isError: Bool?)
-
-        enum CodingKeys: String, CodingKey {
-            case type
-            case text
-            case id
-            case name
-            case input
-            case toolUseId = "tool_use_id"
-            case content
-            case isError = "is_error"
-        }
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            let type = try container.decode(String.self, forKey: .type)
-            switch type {
-            case "text":
-                let text = try container.decode(String.self, forKey: .text)
-                self = .text(text)
-            case "tool_use":
-                let id = try container.decode(String.self, forKey: .id)
-                let name = try container.decode(String.self, forKey: .name)
-                let input = try container.decode(JSONValue.self, forKey: .input)
-                self = .toolUse(id: id, name: name, input: input)
-            case "tool_result":
-                let id = try container.decode(String.self, forKey: .toolUseId)
-                // Anthropic accepts both a raw string and an array of typed
-                // content blocks. Round-trip both.
-                let content: [APIToolResultContent] = if let text = try? container.decode(String.self, forKey: .content) {
-                    [.text(text)]
-                } else {
-                    try container.decode([APIToolResultContent].self, forKey: .content)
-                }
-                let isError = try container.decodeIfPresent(Bool.self, forKey: .isError)
-                self = .toolResult(toolUseId: id, content: content, isError: isError)
-            default:
-                throw DecodingError.dataCorruptedError(
-                    forKey: .type,
-                    in: container,
-                    debugDescription: "Unknown content block type: \(type)"
-                )
-            }
-        }
-
-        func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            switch self {
-            case .text(let text):
-                try container.encode("text", forKey: .type)
-                try container.encode(text, forKey: .text)
-            case .toolUse(let id, let name, let input):
-                try container.encode("tool_use", forKey: .type)
-                try container.encode(id, forKey: .id)
-                try container.encode(name, forKey: .name)
-                try container.encode(input, forKey: .input)
-            case .toolResult(let toolUseId, let content, let isError):
-                try container.encode("tool_result", forKey: .type)
-                try container.encode(toolUseId, forKey: .toolUseId)
-                try container.encode(content, forKey: .content)
-                if let isError {
-                    try container.encode(isError, forKey: .isError)
+        return AsyncThrowingStream { continuation in
+            let task = Task.detached {
+                do {
+                    var accumulator = ResponseAccumulator()
+                    for try await event in events {
+                        if let event = try accumulator.append(event) {
+                            continuation.yield(event)
+                        }
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
                 }
             }
-        }
-    }
-
-    fileprivate enum APIToolResultContent: Codable {
-        case text(String)
-        case image(mediaType: String, base64: String)
-
-        enum CodingKeys: String, CodingKey {
-            case type
-            case text
-            case source
-        }
-
-        private struct ImageSource: Codable {
-            var type: String
-            var mediaType: String
-            var data: String
-
-            enum CodingKeys: String, CodingKey {
-                case type
-                case mediaType = "media_type"
-                case data
-            }
-        }
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            let type = try container.decode(String.self, forKey: .type)
-            switch type {
-            case "text":
-                let text = try container.decode(String.self, forKey: .text)
-                self = .text(text)
-            case "image":
-                let source = try container.decode(ImageSource.self, forKey: .source)
-                self = .image(mediaType: source.mediaType, base64: source.data)
-            default:
-                throw DecodingError.dataCorruptedError(
-                    forKey: .type,
-                    in: container,
-                    debugDescription: "Unknown tool_result content type: \(type)"
-                )
-            }
-        }
-
-        func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            switch self {
-            case .text(let text):
-                try container.encode("text", forKey: .type)
-                try container.encode(text, forKey: .text)
-            case .image(let mediaType, let base64):
-                try container.encode("image", forKey: .type)
-                try container.encode(
-                    ImageSource(type: "base64", mediaType: mediaType, data: base64),
-                    forKey: .source
-                )
+            continuation.onTermination = { _ in
+                task.cancel()
             }
         }
     }
 
-    fileprivate struct ResponseBody: Decodable {
-        var content: [APIContentBlock]
-        var stopReason: String?
+    // MARK: - Request
 
-        enum CodingKeys: String, CodingKey {
-            case content
-            case stopReason = "stop_reason"
-        }
+    private static func tool(_ tool: AgentTool) -> JSONValue {
+        .object([
+            "name": .string(tool.name),
+            "description": .string(tool.description),
+            "input_schema": tool.inputSchema,
+        ])
     }
 
-    fileprivate static func toAPITool(_ tool: AgentTool) -> APITool {
-        APITool(
-            name: tool.name,
-            description: tool.description,
-            inputSchema: tool.inputSchema
-        )
+    private static func message(_ message: AgentMessage) -> JSONValue {
+        .object([
+            "role": .string(message.role.rawValue),
+            "content": .array(message.providerContent ?? message.content.map(block)),
+        ])
     }
 
-    fileprivate static func toAPIMessage(_ message: AgentMessage) -> APIMessage {
-        APIMessage(
-            role: message.role == .user ? "user" : "assistant",
-            content: message.content.map(toAPIBlock)
-        )
-    }
-
-    fileprivate static func toAPIBlock(_ block: AgentContent) -> APIContentBlock {
-        switch block {
+    private static func block(_ content: AgentContent) -> JSONValue {
+        switch content {
         case .text(let text):
-            return .text(text)
+            return .object(["type": .string("text"), "text": .string(text)])
+        case .image(let image):
+            return .object([
+                "type": .string("image"),
+                "source": .object([
+                    "type": .string("base64"),
+                    "media_type": .string(image.mediaType),
+                    "data": .string(image.data.base64EncodedString()),
+                ]),
+            ])
         case .toolUse(let id, let name, let input):
-            return .toolUse(id: id, name: name, input: input)
+            return .object([
+                "type": .string("tool_use"),
+                "id": .string(id),
+                "name": .string(name),
+                "input": input,
+            ])
         case .toolResult(let id, let content, let isError, let image):
-            var blocks: [APIToolResultContent] = [.text(content)]
+            var blocks = [block(.text(content))]
             if let image {
-                blocks.append(
-                    .image(
-                        mediaType: image.mediaType,
-                        base64: image.data.base64EncodedString()
+                blocks.append(block(.image(image)))
+            }
+            var result: [String: JSONValue] = [
+                "type": .string("tool_result"),
+                "tool_use_id": .string(id),
+                "content": .array(blocks),
+            ]
+            if isError {
+                result["is_error"] = .bool(true)
+            }
+            return .object(result)
+        }
+    }
+
+    // MARK: - Response
+
+    /// Rebuilds the content blocks of a streamed response.
+    private struct ResponseAccumulator {
+        private var blocks: [[String: JSONValue]] = []
+        private var partialInput = ""
+        private var content: [AgentContent] = []
+        private var stopReason: AgentStopReason = .other("unknown")
+
+        mutating func append(_ event: JSONValue) throws -> AgentStreamEvent? {
+            switch event["type"]?.stringValue {
+            case "content_block_start":
+                blocks.append(event["content_block"]?.objectValue ?? [:])
+                partialInput = ""
+                return nil
+            case "content_block_delta":
+                if let delta = event["delta"] {
+                    apply(delta)
+                }
+                return nil
+            case "content_block_stop":
+                guard let block = finishBlock() else {
+                    return nil
+                }
+                content.append(block)
+                return .content(block)
+            case "message_delta":
+                if let reason = event["delta"]?["stop_reason"]?.stringValue {
+                    stopReason = Self.stopReason(reason)
+                }
+                return nil
+            case "message_stop":
+                return .completed(
+                    AgentResponse(
+                        content: content,
+                        stopReason: stopReason,
+                        providerContent: blocks.map(JSONValue.object)
                     )
                 )
+            case "error":
+                let message = event["error"]?["message"]?.stringValue ?? "unknown"
+                throw URLSessionExtensionError.errorEvent(message)
+            default:
+                return nil
             }
-            return .toolResult(
-                toolUseId: id,
-                content: blocks,
-                isError: isError ? true : nil
-            )
         }
-    }
 
-    fileprivate static func fromAPIResponse(_ response: ResponseBody) -> AgentResponse {
-        let content: [AgentContent] = response.content.compactMap { block in
-            switch block {
-            case .text(let text):
-                .text(text)
-            case .toolUse(let id, let name, let input):
-                .toolUse(id: id, name: name, input: input)
-            case .toolResult(let id, let content, let isError):
-                // tool_result blocks are not expected from the assistant, but
-                // round-trip them anyway. Collapse to the text portion only —
-                // any echoed image blocks are dropped.
-                .toolResult(
-                    toolUseId: id,
-                    content: content.compactMap { block in
-                        if case .text(let text) = block {
-                            return text
-                        }
-                        return nil
-                    }.joined(separator: "\n"),
-                    isError: isError ?? false,
-                    image: nil
-                )
+        private mutating func apply(_ delta: JSONValue) {
+            guard !blocks.isEmpty else {
+                return
+            }
+            switch delta["type"]?.stringValue {
+            case "text_delta":
+                appendText(of: delta, for: "text")
+            case "thinking_delta":
+                appendText(of: delta, for: "thinking")
+            case "signature_delta":
+                appendText(of: delta, for: "signature")
+            case "input_json_delta":
+                partialInput += delta["partial_json"]?.stringValue ?? ""
+            default:
+                break
             }
         }
-        let stopReason: AgentStopReason = switch response.stopReason {
-        case "end_turn":
-            .endTurn
-        case "tool_use":
-            .toolUse
-        case "max_tokens":
-            .maxTokens
-        case "stop_sequence":
-            .stopSequence
-        case .some(let value):
-            .other(value)
-        case .none:
-            .other("unknown")
+
+        private mutating func appendText(of delta: JSONValue, for key: String) {
+            let index = blocks.count - 1
+            let text = blocks[index][key]?.stringValue ?? ""
+            blocks[index][key] = .string(text + (delta[key]?.stringValue ?? ""))
         }
-        return AgentResponse(content: content, stopReason: stopReason)
+
+        private mutating func finishBlock() -> AgentContent? {
+            guard let block = blocks.last else {
+                return nil
+            }
+            switch block["type"]?.stringValue {
+            case "text":
+                return .text(block["text"]?.stringValue ?? "")
+            case "tool_use":
+                var input = block["input"] ?? .object([:])
+                if !partialInput.isEmpty {
+                    let decoded = try? JSONDecoder().decode(
+                        JSONValue.self,
+                        from: Data(partialInput.utf8)
+                    )
+                    if let decoded {
+                        blocks[blocks.count - 1]["input"] = decoded
+                    }
+                    // Not an object, so that no tool runs with default arguments.
+                    input = decoded ?? .null
+                }
+                return .toolUse(
+                    id: block["id"]?.stringValue ?? "",
+                    name: block["name"]?.stringValue ?? "",
+                    input: input
+                )
+            default:
+                return nil
+            }
+        }
+
+        private static func stopReason(_ value: String) -> AgentStopReason {
+            switch value {
+            case "end_turn":
+                .endTurn
+            case "tool_use":
+                .toolUse
+            case "max_tokens":
+                .maxTokens
+            case "stop_sequence":
+                .stopSequence
+            default:
+                .other(value)
+            }
+        }
     }
 }

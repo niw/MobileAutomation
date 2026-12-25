@@ -13,12 +13,28 @@ import Foundation
 /// OpenAI, ...). The shape mirrors the Anthropic Messages API since tool-use
 /// is first-class there, but is intentionally kept generic.
 public protocol AgentClient: Sendable {
-    func complete(
+    /// Opens connections ahead of the first request.
+    func prepare() async
+
+    /// Streams one response. Each piece of content arrives as soon as it is
+    /// complete, and `completed` is always the last event. Within one run,
+    /// `messages` must only ever grow at the end.
+    func stream(
         system: String,
         messages: [AgentMessage],
         tools: [AgentTool],
         options: AgentCompletionOptions
-    ) async throws -> AgentResponse
+    ) -> AsyncThrowingStream<AgentStreamEvent, any Error>
+}
+
+public extension AgentClient {
+    func prepare() async {
+    }
+}
+
+public enum AgentStreamEvent: Sendable {
+    case content(AgentContent)
+    case completed(AgentResponse)
 }
 
 public enum AgentRole: String, Sendable, Hashable, Codable {
@@ -28,6 +44,7 @@ public enum AgentRole: String, Sendable, Hashable, Codable {
 
 public enum AgentContent: Sendable, Hashable {
     case text(String)
+    case image(ToolOutputImage)
     case toolUse(id: String, name: String, input: JSONValue)
     case toolResult(toolUseId: String, content: String, isError: Bool, image: ToolOutputImage?)
 }
@@ -35,10 +52,17 @@ public enum AgentContent: Sendable, Hashable {
 public struct AgentMessage: Sendable, Hashable {
     public var role: AgentRole
     public var content: [AgentContent]
+    /// `AgentResponse.providerContent` of the response this message echoes.
+    public var providerContent: [JSONValue]?
 
-    public init(role: AgentRole, content: [AgentContent]) {
+    public init(
+        role: AgentRole,
+        content: [AgentContent],
+        providerContent: [JSONValue]? = nil
+    ) {
         self.role = role
         self.content = content
+        self.providerContent = providerContent
     }
 }
 
@@ -54,19 +78,35 @@ public struct AgentTool: Sendable, Hashable {
     }
 }
 
+/// How much the model thinks before it answers.
+public enum AgentEffort: String, Sendable, Hashable, CaseIterable, Codable {
+    case low
+    case medium
+    case high
+}
+
 public struct AgentCompletionOptions: Sendable, Hashable {
     public var model: String
     public var maxTokens: Int
     public var temperature: Double?
+    /// `nil` leaves the level to the model, and is required for a model that
+    /// has no such setting.
+    public var effort: AgentEffort?
+    /// Requests the provider's faster and more expensive processing.
+    public var isFast: Bool
 
     public init(
         model: String,
         maxTokens: Int = 4096,
-        temperature: Double? = nil
+        temperature: Double? = nil,
+        effort: AgentEffort? = nil,
+        isFast: Bool = false
     ) {
         self.model = model
         self.maxTokens = maxTokens
         self.temperature = temperature
+        self.effort = effort
+        self.isFast = isFast
     }
 }
 
@@ -81,10 +121,19 @@ public enum AgentStopReason: Sendable, Hashable {
 public struct AgentResponse: Sendable, Hashable {
     public var content: [AgentContent]
     public var stopReason: AgentStopReason
+    /// The content exactly as the provider returned it, including blocks that
+    /// `content` leaves out, such as signed thinking. A client that sets this
+    /// needs it back unchanged in the conversation history.
+    public var providerContent: [JSONValue]?
 
-    public init(content: [AgentContent], stopReason: AgentStopReason) {
+    public init(
+        content: [AgentContent],
+        stopReason: AgentStopReason,
+        providerContent: [JSONValue]? = nil
+    ) {
         self.content = content
         self.stopReason = stopReason
+        self.providerContent = providerContent
     }
 }
 

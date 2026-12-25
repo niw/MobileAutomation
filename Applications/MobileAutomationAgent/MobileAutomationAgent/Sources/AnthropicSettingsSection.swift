@@ -56,6 +56,12 @@ struct AnthropicSettingsSection: View {
         } header: {
             Text("Anthropic")
         }
+
+        ModelSpeedSection(
+            supportsFastMode: Configuration.supportsFastMode(
+                anthropicModel: model ?? Configuration.Defaults.anthropicModel
+            )
+        )
     }
 }
 

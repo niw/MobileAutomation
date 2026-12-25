@@ -24,11 +24,17 @@ struct TranscriptRow: View {
                 color: .indigo,
                 body: "\(name)(\(Self.compactJSON(input)))"
             )
-        case .toolResult(_, _, let name, let content, let isError, let image):
+        case .toolResult(_, _, let name, let content, let isError):
             row(
                 label: isError ? "tool ✗" : "tool →",
                 color: isError ? .red : .green,
-                body: "\(name): \(content)",
+                body: "\(name): \(content)"
+            )
+        case .observation(_, let content, let isError, let image):
+            row(
+                label: "Screen",
+                color: isError ? .red : .teal,
+                body: content,
                 image: image
             )
         case .finished(_, let summary, let success, let stopReason):

@@ -57,7 +57,7 @@ extension Command {
     struct TypeText: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "type",
-            abstract: "Type ASCII text (a-z, A-Z, space, tab, newline)."
+            abstract: "Type ASCII text (letters, digits, space, tab, newline and , . - /)."
         )
 
         @Argument(help: "Text to type. Multiple arguments are joined with a space.")

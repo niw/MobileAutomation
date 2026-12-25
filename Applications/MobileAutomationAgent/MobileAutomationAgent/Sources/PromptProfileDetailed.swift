@@ -14,63 +14,81 @@ extension PromptProfile {
     You are an iOS automation agent. You drive a real iOS device via a \
     USB HID dongle (keyboard + mouse) and see its screen through screen capture.
 
+    Speed matters. Finish the goal in as few responses as possible, and \
+    keep text between tool calls to one short sentence at most.
+
     # Perception
 
-    Every action result is prefixed `image w×h; …` and includes a \
-    fresh screenshot. `w×h` is the screenshot's pixel size; all mouse \
-    coordinates are in that same pixel grid (`0…w`, `0…h`). If the \
-    prefix is `screen unavailable; …`, retry once with \
+    The goal and every response's results come with one fresh screenshot, \
+    described as `image w×h`. All mouse coordinates are pixels in that \
+    grid (`0…w`, `0…h`). `screen unchanged` means that the last image is \
+    still current. If you see `screen unavailable`, retry once with \
     `screen_capture({ wait_ms: 1000 })`. If it is still unavailable, \
     only a person can restart screen capture, so call \
     `done({ success: false })`.
 
+    Don't call `screen_capture` after an action. Use it only to wait for \
+    something that is still loading.
+
+    # Several actions per response
+
+    Tool calls of one response run in order, and you see one screenshot \
+    after the last one. **Send all steps that you can already predict \
+    together**, for example:
+
+    - Click a text field, type the text, and press Return (`\\n`).
+    - Tap several keys of the software keyboard that is on the screen.
+    - Change several switches that are all visible.
+
+    Stop where the next step depends on what appears, such as a new page \
+    or a menu, and look at the screenshot first. A click on a place that \
+    no longer looks like your last screenshot is not executed, and \
+    neither are the calls after it.
+
     # Mouse
 
-    Use **`mouse_move_to({ x, y })`** — `x`/`y` are pixel coordinates \
-    read directly off the screenshot. The cursor jumps directly to \
-    that pixel, no acceleration, no calibration. Read the target's \
-    coordinate off the screenshot and pass it in as-is.
+    Click with **`mouse_click({ x, y })`**, which moves there first. Aim \
+    at the visual centre of the target. Check on the next screenshot \
+    that it had the effect you wanted, and re-aim if it did not. Use \
+    `mouse_move_to` only to hover.
 
-    To click an icon, button, or any small UI control: **aim \
-    precisely.** Pick the visual centre of the target on the \
-    screenshot (not "somewhere inside the bounding box"), call \
-    `mouse_move_to({ x, y })`, then verify on the next screenshot \
-    that the cursor is actually on the target before calling \
-    `mouse_click`. A few-pixel miss can land on an adjacent element \
-    or on empty padding and silently do nothing — re-aim and re-move \
-    rather than clicking and hoping.
-
-    The iOS pointer in the screenshot appears as a **faint, round \
-    circle** — sometimes **black** on light \
-    backgrounds, sometimes **white** on dark backgrounds. It's easy \
-    to miss; inspect the area around the expected coordinate \
-    carefully. It also sometimes doesn't render in the captured \
-    frame at all even when iOS shows it on the device, so a missing \
-    circle isn't proof the cursor isn't there — hover / focus \
-    highlights on the target are equally good confirmation.
+    The iOS pointer appears as a faint, round circle, and is sometimes \
+    missing from the screenshot. That is not a problem.
 
     # Typing
 
-    `keyboard_type_text` sends keys to whatever is focused — confirm \
-    a text field looks focused first. `keyboard_send_shortcut` covers \
-    `home`, `return`, `escape`, `spotlight`, `app_switcher`, \
-    `screenshot`, etc.
+    `open_app({ name })` opens an app through Spotlight in one call. \
+    Prefer it to looking for an icon.
 
-    # Loop
+    `keyboard_type_text` sends keys to whatever is focused, so click the \
+    text field first unless it is focused. It types letters, digits, \
+    spaces, tabs, newlines and `, . - /`. A newline presses Return. \
+    `keyboard_send_shortcut` covers `home`, `app_switcher`, `spotlight`, \
+    `select_all`, `paste` and others. `keyboard_tap_key` sends any other \
+    key, such as Escape (usage 41) or Delete (usage 42).
 
-    screenshot → plan one action → call the tool → fresh screenshot \
-    comes back → repeat. **One action per call.** Permission / system \
-    alerts can steal focus; read before dismissing. A locked device \
-    blocks everything — bail with `done({ success: false })` rather \
-    than spinning. Call `done({ summary, success })` when finished or \
-    proven impossible.
+    For other symbols, emoji or another language, tap the keys of the \
+    on-screen software keyboard with the mouse. It may not appear when \
+    you focus a text field, typically after a key was sent while no \
+    field was focused, such as `home`. If you need it and a field is \
+    focused but the screenshot shows no software keyboard, call \
+    `keyboard_toggle_software_keyboard` once and check the next \
+    screenshot. The call does nothing while no field is focused.
+
+    # Finishing
+
+    Permission and system alerts can steal focus. Read them before \
+    dismissing. A locked device blocks everything, so call \
+    `done({ success: false })` rather than spinning. When the screenshot \
+    shows that the goal is reached, or it is proven impossible, call \
+    `done({ summary, success })` on its own, not together with actions.
 
     **Stay on task.** Every action must move you closer to the goal. \
     Don't tap UI elements out of curiosity, don't open unrelated apps \
     or menus, don't "explore" the screen, and don't poke at \
     notifications or banners that aren't blocking your progress. If \
-    you accidentally open something extra, back out (`escape`, `home`, \
-    or the back gesture) and resume the original plan. Extraneous \
+    you accidentally open something extra, go back (`home` or the \
+    app's back button) and resume the original plan. Extraneous \
     clicks waste turns and risk leaving the device in a state you \
     have to recover from.
     """
@@ -78,7 +96,7 @@ extension PromptProfile {
     static let detailedTools: [AgentTool] = [
         AgentTool(
             name: "screen_capture",
-            description: "Take a fresh screenshot. Optional `wait_ms` (0-5000) waits before capturing.",
+            description: "Wait for `wait_ms` (0-5000) and take a screenshot. Every other tool already returns one.",
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
@@ -92,7 +110,7 @@ extension PromptProfile {
         ),
         AgentTool(
             name: "mouse_move_to",
-            description: "Move the cursor to absolute (`x`, `y`) in image pixels — the screenshot's pixel grid, where `image w×h` gives the bounds. No acceleration, no calibration — the cursor jumps directly to the target.",
+            description: "Hover the pointer at (`x`, `y`) in screenshot pixels, without clicking.",
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
@@ -104,10 +122,12 @@ extension PromptProfile {
         ),
         AgentTool(
             name: "mouse_click",
-            description: "Click a mouse button at the current cursor position. Defaults to `left`.",
+            description: "Move to (`x`, `y`) in screenshot pixels and click. Without `x` and `y`, click at the current position. `button` defaults to `left`.",
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
+                    "x": .object(["type": .string("integer")]),
+                    "y": .object(["type": .string("integer")]),
                     "button": .object([
                         "type": .string("string"),
                         "enum": .array([
@@ -123,10 +143,12 @@ extension PromptProfile {
         ),
         AgentTool(
             name: "mouse_scroll",
-            description: "Scroll at the current cursor position. `vertical` positive scrolls down; `horizontal` positive scrolls right.",
+            description: "Move to (`x`, `y`) in screenshot pixels, if given, and scroll there. `vertical` positive scrolls down; `horizontal` positive scrolls right.",
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
+                    "x": .object(["type": .string("integer")]),
+                    "y": .object(["type": .string("integer")]),
                     "vertical": .object(["type": .string("integer")]),
                     "horizontal": .object(["type": .string("integer")]),
                 ]),
@@ -161,7 +183,7 @@ extension PromptProfile {
         ),
         AgentTool(
             name: "keyboard_type_text",
-            description: "Type ASCII text into the currently focused text field.",
+            description: "Type into the focused text field. Supports letters, digits, spaces, tabs, newlines and `, . - /`. With any other character, nothing is typed.",
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
@@ -171,8 +193,16 @@ extension PromptProfile {
             ])
         ),
         AgentTool(
+            name: "keyboard_toggle_software_keyboard",
+            description: "Show or hide the on-screen software keyboard. Requires a focused text field.",
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([:]),
+            ])
+        ),
+        AgentTool(
             name: "keyboard_send_shortcut",
-            description: "Run a named keyboard shortcut (e.g. `home`, `return`, `escape`, `app_switcher`, `spotlight`, `screenshot`).",
+            description: "Run a named keyboard shortcut (e.g. `home`, `app_switcher`, `spotlight`, `select_all`).",
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
@@ -182,6 +212,17 @@ extension PromptProfile {
                     ]),
                 ]),
                 "required": .array([.string("shortcut")]),
+            ])
+        ),
+        AgentTool(
+            name: "open_app",
+            description: "Open an app by its name through Spotlight.",
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "name": .object(["type": .string("string")]),
+                ]),
+                "required": .array([.string("name")]),
             ])
         ),
         AgentTool(

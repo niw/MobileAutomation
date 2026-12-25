@@ -5,6 +5,7 @@
 //  Created by Yoshimasa Niwa on 5/18/26.
 //
 
+import AgentSupport
 import Foundation
 
 /// Which language-model backend drives the agent loop. Stored as a raw
@@ -27,6 +28,35 @@ enum AgentProvider: String, CaseIterable, Identifiable {
     }
 }
 
+enum EffortSetting: String, CaseIterable, Identifiable {
+    case modelDefault
+    case low
+    case medium
+    case high
+
+    var id: String {
+        rawValue
+    }
+
+    var displayName: String {
+        switch self {
+        case .modelDefault: "Model Default"
+        case .low: "Low"
+        case .medium: "Medium"
+        case .high: "High"
+        }
+    }
+
+    var value: AgentEffort? {
+        switch self {
+        case .modelDefault: nil
+        case .low: .low
+        case .medium: .medium
+        case .high: .high
+        }
+    }
+}
+
 enum Configuration {
     enum UserDefaultsKey {
         static let provider = "agentProvider"
@@ -35,16 +65,20 @@ enum Configuration {
         static let openaiModel = "openaiModel"
         static let agentMaxSteps = "agentMaxSteps"
         static let agentMaxTokens = "agentMaxTokens"
+        static let effort = "agentEffort"
+        static let isFastModeEnabled = "agentFastModeEnabled"
         static let lastGoal = "agentLastGoal"
     }
 
     enum Defaults {
         static let provider: AgentProvider = .anthropic
         static let promptProfile: PromptProfile = .detailed
-        static let anthropicModel = "claude-sonnet-4-6"
-        static let openaiModel = "gpt-5.4"
+        static let anthropicModel = "claude-sonnet-5-6"
+        static let openaiModel = "gpt-6.2-sol"
         static let agentMaxSteps = 30
-        static let agentMaxTokens = 4096
+        static let agentMaxTokens = 16000
+        static let effort: EffortSetting = .low
+        static let isFastModeEnabled = false
     }
 
     static var provider: AgentProvider {
@@ -97,6 +131,29 @@ enum Configuration {
         } else {
             Defaults.agentMaxTokens
         }
+    }
+
+    static var effort: EffortSetting {
+        if let value = UserDefaults.standard.value(forKey: UserDefaultsKey.effort) as? String,
+           let effort = EffortSetting(rawValue: value)
+        {
+            effort
+        } else {
+            Defaults.effort
+        }
+    }
+
+    static var isFastModeEnabled: Bool {
+        if let value = UserDefaults.standard.value(forKey: UserDefaultsKey.isFastModeEnabled) as? Bool {
+            value
+        } else {
+            Defaults.isFastModeEnabled
+        }
+    }
+
+    /// Anthropic rejects a fast request for any other model.
+    static func supportsFastMode(anthropicModel: String) -> Bool {
+        ["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"].contains(anthropicModel)
     }
 
     static var lastGoal: String {

@@ -46,7 +46,7 @@ enum TurnEntry: Identifiable {
     }
 }
 
-typealias ScreenCapture = @Sendable (Duration) async -> AirPlayCapture?
+typealias ScreenCapture = @Sendable (Duration) async -> CapturedScreen?
 
 typealias ImageSizeProvider = @Sendable () async -> CGSize
 

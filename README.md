@@ -43,7 +43,7 @@ Structure
 - `Applications/MobileAutomationAgent`
 
   An iOS app that drives a connected device autonomously toward a goal,
-  using AirPlay screen mirroring for vision and an LLM (Anthropic, OpenAI,
+  using ScreenCaptureKit for vision and an LLM (Anthropic, OpenAI,
   or the on-device Foundation Model) to decide actions.
 
 
@@ -105,8 +105,9 @@ DEVELOPMENT_TEAM = ...
 PROVISIONING_PROFILE_SPECIFIER = ...
 ```
 
-Then open and build either app in Xcode (Xcode 26 or later, iOS 26
-deployment target):
+Then open and build either app in Xcode. MobileAutomationClient targets
+iOS 26. MobileAutomationAgent targets iOS 27 and needs Xcode 27 or later. Its
+screen capture works only on a real device:
 
 ```bash
 open Applications/MobileAutomationClient/MobileAutomationClient.xcodeproj
@@ -192,7 +193,8 @@ discovers the board over CoreMIDI and gives you manual control:
 
 ### MobileAutomationAgent
 
-The Agent app drives the device autonomously toward a goal you describe.
+The Agent app drives the device autonomously toward a goal you describe. Run
+it on the device that is connected to the Pico controller.
 
 1. Enable **AssistiveTouch** on the iPhone under **Settings → Accessibility
    → Touch → AssistiveTouch** so the agent's mouse actions drive an
@@ -200,8 +202,8 @@ The Agent app drives the device autonomously toward a goal you describe.
 2. Open **Settings** and provide an API key for your chosen model provider
    (Anthropic or OpenAI), or select the on-device Foundation Model.
 3. Connect to the Pico controller from the **Device** section.
-4. Start **Screen Mirroring** from Control Center and pick the Agent's
-   AirPlay receiver so the agent can see the screen.
+4. Tap **Start** in the **Screen** section and allow sharing the entire
+   screen so the agent can see it.
 5. Enter a goal (e.g. "Open Settings and toggle Wi-Fi.") and tap **Run**.
 6. Follow progress in the transcript; tap **Stop** to end the run.
 
@@ -210,17 +212,3 @@ License
 -------
 
 This project itself is provided under the [MIT license](LICENSE).
-
-The MobileAutomationAgent app depends on
-[AirPlayScreenshot](https://github.com/niw/AirPlayScreenshot), which in turn
-depends on [UxPlay](https://github.com/FDH2/UxPlay) through
-[UxPlaySwift](https://github.com/niw/UxPlaySwift), which is licensed under the
-GPL-3.0.
-
-Any project that includes AirPlayScreenshot is considered a derivative work of
-UxPlay and is, therefore, subject to the terms of the GPL-3.0.
-In practice this means the MobileAutomationAgent app, as a whole, must comply
-with the GPL-3.0 license rules.
-
-The Firmware, the `mobile-automation` client CLI, and the MobileAutomationClient
-app do not depend on AirPlayScreenshot and are not affected.

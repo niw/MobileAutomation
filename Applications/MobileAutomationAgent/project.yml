@@ -2,7 +2,7 @@ name: MobileAutomationAgent
 options:
   bundleIdPrefix: at.niw
   deploymentTarget:
-    iOS: "26.0"
+    iOS: "27.0"
   createIntermediateGroups: true
   defaultConfig: Debug
   defaultSourceDirectoryType: syncedFolder
@@ -22,9 +22,6 @@ settings:
 packages:
   AgentSupport:
     path: ../../Packages/AgentSupport
-  AirPlayScreenshot:
-    url: https://github.com/niw/AirPlayScreenshot
-    branch: master
   MobileAutomationSupport:
     path: ../../Packages/MobileAutomationSupport
 
@@ -43,8 +40,6 @@ targets:
         product: AgentSupport
       - package: AgentSupport
         product: AppSupport
-      - package: AirPlayScreenshot
-        product: AirPlayScreenshot
       - package: MobileAutomationSupport
         product: ActionSupport
       - package: MobileAutomationSupport
@@ -55,9 +50,9 @@ targets:
       properties:
         UIBackgroundModes:
           - audio
-        NSBonjourServices:
-          - _airplay._tcp
-          - _raop._tcp
+          - screen-capture
+        NSScreenCaptureUsageDescription: "The agent sees the screen while it controls this device. When you use a cloud model provider, screenshots are sent to that provider."
+    scheme: {}
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: at.niw.MobileAutomationAgent
@@ -70,7 +65,6 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait"
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_NSSupportsLiveActivities: YES
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Discover devices on the local network to receive AirPlay."
 
   MobileAutomationAgentWidget:
     type: app-extension

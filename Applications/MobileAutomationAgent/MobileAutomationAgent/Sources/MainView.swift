@@ -16,8 +16,8 @@ struct MainView: View {
     @Environment(AnyAgentService.self)
     private var service
 
-    @Environment(AnyAirPlayScreenshotService.self)
-    private var receiver
+    @Environment(AnyScreenCaptureService.self)
+    private var screenCapture
 
     @State
     private var path = NavigationPath()
@@ -32,7 +32,7 @@ struct MainView: View {
         NavigationStack(path: $path) {
             List {
                 deviceSection
-                airPlaySection
+                screenSection
                 goalSection
                 transcriptSection
             }
@@ -61,6 +61,7 @@ struct MainView: View {
                         }
                         .disabled(
                             !service.isConnected ||
+                                screenCapture.state != .capturing ||
                                 service.goal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         )
                     }
@@ -154,24 +155,59 @@ struct MainView: View {
         }
     }
 
-    private var airPlaySection: some View {
+    private var screenSection: some View {
         Section {
-            Label {
+            switch screenCapture.state {
+            case .idle:
                 HStack {
-                    Text("AirPlay")
-                    Spacer()
-                    Text(receiver.isMirroring ? "Mirroring" : "Waiting")
+                    Label("Not Capturing", systemImage: "rectangle.dashed")
                         .foregroundStyle(.secondary)
-                        .font(.caption)
+                    Spacer()
+                    Button("Start") {
+                        screenCapture.start()
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
-            } icon: {
-                Image(systemName: receiver.isMirroring ? "rectangle.on.rectangle" : "rectangle.on.rectangle.slash")
-                    .foregroundStyle(receiver.isMirroring ? .green : .secondary)
+            case .picking, .starting:
+                HStack {
+                    ProgressView()
+                    Text("Starting…")
+                    Spacer()
+                }
+            case .capturing:
+                HStack {
+                    Label {
+                        Text("Capturing")
+                    } icon: {
+                        Image(systemName: "rectangle.inset.filled.badge.record")
+                            .foregroundStyle(.green)
+                    }
+                    Spacer()
+                    Button("Stop") {
+                        screenCapture.stop()
+                    }
+                    .buttonStyle(.bordered)
+                }
+            case .failed(let message):
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Failed", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    HStack {
+                        Spacer()
+                        Button("Retry") {
+                            screenCapture.start()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
             }
         } header: {
             Text("Screen")
         } footer: {
-            Text("Open Control Center and start Screen Mirroring to “\(AirPlayScreenshotService.defaultName)”.")
+            Text("The agent sees everything on this screen, including notifications.")
         }
     }
 
@@ -194,6 +230,8 @@ struct MainView: View {
         } footer: {
             if !service.isConnected {
                 Text("Connect to a device to run the agent.")
+            } else if screenCapture.state != .capturing {
+                Text("Start screen capture to run the agent.")
             }
         }
     }

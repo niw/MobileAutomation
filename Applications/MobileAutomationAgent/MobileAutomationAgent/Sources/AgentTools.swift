@@ -35,7 +35,7 @@ struct AgentToolDispatcher: ToolDispatcher {
             }
             let size = await imageSize()
             guard size.width > 0, size.height > 0 else {
-                return .error("image size unavailable; start AirPlay mirroring first")
+                return .error("image size unavailable; call `screen_capture` first")
             }
             // `x`/`y` are image pixels (the screenshot's grid). The absolute
             // mouse range maps `0…max` across the full screen on each axis,
@@ -155,9 +155,9 @@ struct AgentToolDispatcher: ToolDispatcher {
         }
     }
 
-    private func result(_ action: String, capture: AirPlayCapture?) -> ToolOutput {
+    private func result(_ action: String, capture: CapturedScreen?) -> ToolOutput {
         guard let capture else {
-            return .ok("screen unavailable; \(action)")
+            return .error("screen unavailable; \(action)")
         }
         let iw = Int(capture.imageSize.width.rounded())
         let ih = Int(capture.imageSize.height.rounded())

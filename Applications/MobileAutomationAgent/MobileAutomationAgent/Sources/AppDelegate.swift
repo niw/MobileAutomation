@@ -10,30 +10,24 @@ import UIKit
 import UserNotifications
 
 final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate {
-    /// Downscale factor applied to every screenshot the agent sees. The
-    /// agent reads coordinates off this scaled image, so the mouse mapping
-    /// normalizes against the image size (`sourceSize × captureScale`).
+    /// Downscale factor applied to every screenshot the agent sees.
     private static let captureScale: CGFloat = 0.5
 
-    let airPlayScreenshotService: AirPlayScreenshotService
+    let screenCaptureService: ScreenCaptureService
     let agentService: AgentService
 
     private let backgroundAudioManager = BackgroundAudioManager()
 
     override init() {
-        let airPlayScreenshotService = AirPlayScreenshotService()
-        self.airPlayScreenshotService = airPlayScreenshotService
+        let screenCaptureService = ScreenCaptureService()
+        self.screenCaptureService = screenCaptureService
         let captureScale = Self.captureScale
         agentService = AgentService(
             screenCapture: { settle in
-                await airPlayScreenshotService.capture(settle: settle, scale: captureScale)
+                await screenCaptureService.capture(settle: settle, scale: captureScale)
             },
             imageSize: {
-                let source = await airPlayScreenshotService.sourceSize
-                return CGSize(
-                    width: source.width * captureScale,
-                    height: source.height * captureScale
-                )
+                await screenCaptureService.imageSize
             }
         )
 
@@ -45,7 +39,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
-        airPlayScreenshotService.start()
         return true
     }
 

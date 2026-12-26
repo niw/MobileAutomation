@@ -471,10 +471,13 @@ final class AgentService: AgentServiceProtocol {
             defer {
                 preparedRun = nil
             }
-            if let preparedRun, preparedRun.isUsable(for: model) {
-                return preparedRun.runner
+            guard let preparedRun, preparedRun.isUsable(for: model) else {
+                return Self.runner(for: model)
             }
-            return Self.runner(for: model)
+            var runner = preparedRun.runner
+            // This may have changed since then.
+            runner.maxSteps = Configuration.agentMaxSteps
+            return runner
         case .foundationModel:
             let profile = Configuration.promptProfile
             return LanguageModelAgentRunner(

@@ -10,6 +10,7 @@ import Foundation
 import MobileAutomationSupport
 import Observation
 import UIKit
+import VoiceSupport
 
 enum ConnectionState {
     case disconnected
@@ -25,7 +26,23 @@ enum AgentRunState {
     case failed(message: String)
 }
 
+/// What happens in a run, for a voice call.
+enum AgentRunUpdate {
+    case started(title: String)
+    case text(String)
+    case action(String)
+    case actionFailed(String)
+    case finished(success: Bool, summary: String?)
+    case failed(message: String)
+    case stopped
+}
+
+struct AgentRunError: LocalizedError {
+    var errorDescription: String?
+}
+
 enum TurnEntry: Identifiable {
+    case speech(id: UInt64, speaker: LiveSpeaker, text: String)
     case userGoal(id: UInt64, text: String)
     case assistantText(id: UInt64, text: String)
     case toolUse(id: UInt64, useId: String, name: String, input: JSONValue)
@@ -36,7 +53,8 @@ enum TurnEntry: Identifiable {
 
     var id: UInt64 {
         switch self {
-        case .userGoal(let id, _),
+        case .speech(let id, _, _),
+             .userGoal(let id, _),
              .assistantText(let id, _),
              .toolUse(let id, _, _, _),
              .toolResult(let id, _, _, _, _),
@@ -178,6 +196,14 @@ final class AgentService: AgentServiceProtocol {
         }
     }
 
+    private struct ActiveRun {
+        var id: UInt64
+        var task: Task<Void, Never>
+        var dispatcher: AgentToolDispatcher
+        var ledBlinker: LEDBlinker
+        var doneInput: JSONValue?
+    }
+
     var connectionState: ConnectionState = .disconnected
     var transcript: [TurnEntry] = []
     var runState: AgentRunState = .idle
@@ -208,10 +234,21 @@ final class AgentService: AgentServiceProtocol {
     private var preparedRun: PreparedRun?
 
     @ObservationIgnored
-    private var runTask: Task<Void, Never>?
+    private var activeRun: ActiveRun?
+
+    /// Completes when stopped runs send no more input.
+    @ObservationIgnored
+    private var closingTask: Task<Void, Never>?
 
     @ObservationIgnored
-    private var ledBlinker: LEDBlinker?
+    private var runCounter: UInt64 = 0
+
+    @ObservationIgnored
+    var onRunUpdate: ((AgentRunUpdate) -> Void)?
+
+    /// Set while the result of a run is spoken.
+    @ObservationIgnored
+    var isNotificationSilent: Bool = false
 
     @ObservationIgnored
     private var entryCounter: UInt64 = 0
@@ -254,13 +291,29 @@ final class AgentService: AgentServiceProtocol {
         transcript.removeAll()
     }
 
+    /// Adds speech of a voice call, or replaces the text of an earlier entry.
+    /// Returns the ID of the entry.
+    func updateSpeech(id: UInt64?, speaker: LiveSpeaker, text: String) -> UInt64 {
+        if let id, let index = transcript.lastIndex(where: { $0.id == id }) {
+            transcript[index] = .speech(id: id, speaker: speaker, text: text)
+            return id
+        }
+        let id = nextID()
+        transcript.append(.speech(id: id, speaker: speaker, text: text))
+        return id
+    }
+
+    func reportError(_ message: String) {
+        transcript.append(.error(id: nextID(), message: message))
+    }
+
     private func nextID() -> UInt64 {
         entryCounter &+= 1
         return entryCounter
     }
 
     func prepareRun() {
-        guard !isRunning, let model = remoteModel(for: Configuration.provider) else {
+        guard let model = remoteModel(for: Configuration.provider) else {
             return
         }
         if let preparedRun, preparedRun.isUsable(for: model) {
@@ -315,11 +368,7 @@ final class AgentService: AgentServiceProtocol {
     }
 
     func startRun() {
-        if case .running = runState {
-            return
-        }
-        guard case .connected = connectionState, let client else {
-            lastError = "Not connected."
+        guard !isRunning else {
             return
         }
         let trimmedGoal = goal.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -327,64 +376,99 @@ final class AgentService: AgentServiceProtocol {
             lastError = "Goal is empty."
             return
         }
-
-        let provider = Configuration.provider
-        let runner: any AgentRunner
-        switch provider {
-        case .anthropic, .openai:
-            guard let model = remoteModel(for: provider) else {
-                lastError = "\(provider.displayName) API key is not configured. Open Settings to add one."
-                return
-            }
-            if let preparedRun, preparedRun.isUsable(for: model) {
-                runner = preparedRun.runner
-            } else {
-                runner = Self.runner(for: model)
-            }
-            preparedRun = nil
-        case .foundationModel:
-            let profile = Configuration.promptProfile
-            runner = LanguageModelAgentRunner(
-                system: profile.systemPrompt,
-                tools: profile.tools,
-                maxSteps: Configuration.agentMaxSteps
-            )
+        do {
+            try startRun(goal: trimmedGoal, title: trimmedGoal)
+        } catch {
+            lastError = error.localizedDescription
         }
+    }
 
-        transcript.append(.userGoal(id: nextID(), text: trimmedGoal))
+    /// Starts a run in place of the current one, if any. `title` is what the
+    /// user sees as the goal.
+    func startRun(goal: String, title: String) throws {
+        guard case .connected = connectionState, let client else {
+            throw AgentRunError(errorDescription: "Not connected.")
+        }
+        let runner = try makeRunner()
+        stopRun()
+
+        transcript.append(.userGoal(id: nextID(), text: title))
         runState = .running
+        onRunUpdate?(.started(title: title))
 
         Task {
             await NotificationManager.requestAuthorizationIfNeeded()
         }
-        liveActivity.start(goal: trimmedGoal)
+        liveActivity.start(goal: title)
 
         let blinker = LEDBlinker(client: client)
-        ledBlinker = blinker
         let dispatcher = AgentToolDispatcher(
             client: client,
             captureScreen: captureScreen,
             settleScreen: settleScreen,
             ledBlinker: blinker
         )
-        let events = runner.run(goal: trimmedGoal, dispatcher: dispatcher)
-
-        runTask = Task { [weak self] in
-            for await event in events {
-                self?.handle(event: event)
+        runCounter &+= 1
+        let id = runCounter
+        let closingTask = closingTask
+        let task = Task { [weak self] in
+            await closingTask?.value
+            guard !Task.isCancelled else {
+                return
             }
-            self?.runTaskFinished()
+            for await event in runner.run(goal: goal, dispatcher: dispatcher) {
+                guard let self, activeRun?.id == id else {
+                    return
+                }
+                handle(event: event)
+            }
+            self?.runTaskFinished(id: id)
+        }
+        activeRun = ActiveRun(id: id, task: task, dispatcher: dispatcher, ledBlinker: blinker)
+    }
+
+    private func makeRunner() throws -> any AgentRunner {
+        let provider = Configuration.provider
+        switch provider {
+        case .anthropic, .openai:
+            guard let model = remoteModel(for: provider) else {
+                throw AgentRunError(
+                    errorDescription: "\(provider.displayName) API key is not configured. Open Settings to add one."
+                )
+            }
+            defer {
+                preparedRun = nil
+            }
+            if let preparedRun, preparedRun.isUsable(for: model) {
+                return preparedRun.runner
+            }
+            return Self.runner(for: model)
+        case .foundationModel:
+            let profile = Configuration.promptProfile
+            return LanguageModelAgentRunner(
+                system: profile.systemPrompt,
+                tools: profile.tools,
+                maxSteps: Configuration.agentMaxSteps
+            )
         }
     }
 
     func stopRun() {
-        runTask?.cancel()
-        runTask = nil
-        ledBlinker?.turnOff()
-        ledBlinker = nil
+        guard let run = activeRun else {
+            return
+        }
+        activeRun = nil
+        run.task.cancel()
+        let previousClosingTask = closingTask
+        closingTask = Task {
+            await previousClosingTask?.value
+            await run.dispatcher.close()
+            run.ledBlinker.turnOff()
+        }
         if case .running = runState {
             runState = .idle
             liveActivity.stop()
+            onRunUpdate?(.stopped)
         }
     }
 
@@ -392,10 +476,16 @@ final class AgentService: AgentServiceProtocol {
         switch event {
         case .assistantText(let text):
             transcript.append(.assistantText(id: nextID(), text: text))
+            onRunUpdate?(.text(text))
             liveActivity.update(statusText: "Thinking…", lastUpdate: text)
         case .toolUse(let useId, let name, let input):
             transcript.append(.toolUse(id: nextID(), useId: useId, name: name, input: input))
             liveActivity.update(statusText: name, lastUpdate: nil)
+            if name == agentDoneToolName {
+                activeRun?.doneInput = input
+            } else {
+                onRunUpdate?(.action("\(name) \(TranscriptRow.compactJSON(input))"))
+            }
         case .toolResult(let useId, let name, let output):
             transcript.append(
                 .toolResult(
@@ -408,6 +498,20 @@ final class AgentService: AgentServiceProtocol {
             )
             let statusText = output.isError ? "\(name) ✗" : "\(name) →"
             liveActivity.update(statusText: statusText, lastUpdate: output.content)
+            if name != agentDoneToolName {
+                if output.isError {
+                    onRunUpdate?(.actionFailed(output.content))
+                }
+            } else if !output.isError, let doneInput = activeRun?.doneInput {
+                // The runner still takes a last screenshot before it finishes.
+                // The spoken result does not have to wait for that.
+                onRunUpdate?(
+                    .finished(
+                        success: doneInput["success"]?.boolValue ?? true,
+                        summary: doneInput["summary"]?.stringValue
+                    )
+                )
+            }
         case .observation(let output):
             transcript.append(
                 .observation(
@@ -428,28 +532,37 @@ final class AgentService: AgentServiceProtocol {
             )
             let successFlag = success ?? true
             runState = .finished(success: successFlag, summary: summary)
-            Task {
-                await NotificationManager.notifyFinished(success: successFlag, summary: summary)
+            onRunUpdate?(.finished(success: successFlag, summary: summary))
+            Task { [isNotificationSilent] in
+                await NotificationManager.notifyFinished(
+                    success: successFlag,
+                    summary: summary,
+                    isSilent: isNotificationSilent
+                )
             }
             liveActivity.finish(success: successFlag, summary: summary)
         case .error(let message):
             transcript.append(.error(id: nextID(), message: message))
             runState = .failed(message: message)
-            Task {
-                await NotificationManager.notifyError(message: message)
+            onRunUpdate?(.failed(message: message))
+            Task { [isNotificationSilent] in
+                await NotificationManager.notifyError(message: message, isSilent: isNotificationSilent)
             }
             liveActivity.finish(success: false, summary: message)
         }
     }
 
-    private func runTaskFinished() {
-        runTask = nil
-        ledBlinker?.turnOff()
-        ledBlinker = nil
+    private func runTaskFinished(id: UInt64) {
+        guard let run = activeRun, run.id == id else {
+            return
+        }
+        activeRun = nil
+        run.ledBlinker.turnOff()
         if case .running = runState {
             runState = .idle
-            Task {
-                await NotificationManager.notifyStopped()
+            onRunUpdate?(.stopped)
+            Task { [isNotificationSilent] in
+                await NotificationManager.notifyStopped(isSilent: isNotificationSilent)
             }
             liveActivity.stop()
         }

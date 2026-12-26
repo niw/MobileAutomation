@@ -19,6 +19,9 @@ struct MainView: View {
     @Environment(AnyScreenCaptureService.self)
     private var screenCapture
 
+    @Environment(AnyVoiceCallService.self)
+    private var voiceCall
+
     @Environment(\.scenePhase)
     private var scenePhase
 
@@ -59,6 +62,14 @@ struct MainView: View {
                         Label("Settings", systemImage: "gearshape")
                     }
                 }
+                if voiceCall.isAvailable || voiceCall.state != .idle {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        VoiceCallButton(
+                            canStart: service.isConnected && screenCapture.state == .capturing
+                        )
+                    }
+                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     if service.isRunning {
                         Button(role: .destructive) {
@@ -83,7 +94,7 @@ struct MainView: View {
             .navigationDestination(for: Route.self) { route in
                 destination(for: route)
             }
-            .sheet(isPresented: $isSettingsPresented) {
+            .sheet(isPresented: $isSettingsPresented, onDismiss: voiceCall.updateAvailability) {
                 NavigationStack {
                     SettingsView()
                 }
@@ -91,21 +102,30 @@ struct MainView: View {
             .alert(
                 "Error",
                 isPresented: Binding(
-                    get: { service.lastError != nil },
+                    get: { errorMessage != nil },
                     set: { newValue in
                         if !newValue {
-                            service.lastError = nil
+                            clearError()
                         }
                     }
                 )
             ) {
                 Button("OK", role: .cancel) {
-                    service.lastError = nil
+                    clearError()
                 }
             } message: {
-                Text(service.lastError ?? "")
+                Text(errorMessage ?? "")
             }
         }
+    }
+
+    private var errorMessage: String? {
+        service.lastError ?? voiceCall.lastError
+    }
+
+    private func clearError() {
+        service.lastError = nil
+        voiceCall.lastError = nil
     }
 
     private var isReadyToRun: Bool {
@@ -330,6 +350,20 @@ struct MainView: View {
             )
             .eraseToAnyAgentService()
         )
+        .previewEnvironment()
+}
+
+#Preview("In Call") {
+    MainView()
+        .environment(
+            PreviewAgentService(
+                connectionState: .connected(deviceName: "Pico Controller"),
+                goal: "Open Settings and toggle Wi-Fi."
+            )
+            .eraseToAnyAgentService()
+        )
+        .environment(PreviewScreenCaptureService(state: .capturing).eraseToAnyScreenCaptureService())
+        .environment(PreviewVoiceCallService(state: .active, isAvailable: true).eraseToAnyVoiceCallService())
         .previewEnvironment()
 }
 

@@ -10,6 +10,9 @@ import SwiftUI
 
 struct OpenAISettingsSection: View {
     @Binding
+    var hasApiKey: Bool
+
+    @Binding
     var errorMessage: String?
 
     @AppStorage(Configuration.UserDefaultsKey.openaiModel)
@@ -23,6 +26,7 @@ struct OpenAISettingsSection: View {
             title: "OpenAI API Key",
             placeholder: "sk-...",
             keyName: .openai,
+            hasStoredKey: $hasApiKey,
             errorMessage: $errorMessage
         )
 
@@ -65,10 +69,12 @@ struct OpenAISettingsSection: View {
 
 #Preview {
     @Previewable @State
+    var hasApiKey = false
+    @Previewable @State
     var errorMessage: String?
     NavigationStack {
         Form {
-            OpenAISettingsSection(errorMessage: $errorMessage)
+            OpenAISettingsSection(hasApiKey: $hasApiKey, errorMessage: $errorMessage)
         }
     }
 }

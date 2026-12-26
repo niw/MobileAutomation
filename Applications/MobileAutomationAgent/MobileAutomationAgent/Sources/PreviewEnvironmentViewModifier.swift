@@ -13,6 +13,7 @@ struct PreviewEnvironmentViewModifier: ViewModifier {
         content
             .environment(PreviewAgentService().eraseToAnyAgentService())
             .environment(PreviewScreenCaptureService().eraseToAnyScreenCaptureService())
+            .environment(PreviewVoiceCallService().eraseToAnyVoiceCallService())
     }
 }
 

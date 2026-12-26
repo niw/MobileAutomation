@@ -67,6 +67,7 @@ enum Configuration {
         static let agentMaxTokens = "agentMaxTokens"
         static let effort = "agentEffort"
         static let isFastModeEnabled = "agentFastModeEnabled"
+        static let isVoiceCallEnabled = "voiceCallEnabled"
         static let lastGoal = "agentLastGoal"
     }
 
@@ -79,6 +80,7 @@ enum Configuration {
         static let agentMaxTokens = 16000
         static let effort: EffortSetting = .low
         static let isFastModeEnabled = false
+        static let isVoiceCallEnabled = false
     }
 
     static var provider: AgentProvider {
@@ -148,6 +150,14 @@ enum Configuration {
             value
         } else {
             Defaults.isFastModeEnabled
+        }
+    }
+
+    static var isVoiceCallEnabled: Bool {
+        if let value = UserDefaults.standard.value(forKey: UserDefaultsKey.isVoiceCallEnabled) as? Bool {
+            value
+        } else {
+            Defaults.isVoiceCallEnabled
         }
     }
 

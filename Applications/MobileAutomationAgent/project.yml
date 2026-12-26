@@ -40,6 +40,8 @@ targets:
         product: AgentSupport
       - package: AgentSupport
         product: AppSupport
+      - package: AgentSupport
+        product: VoiceSupport
       - package: MobileAutomationSupport
         product: ActionSupport
       - package: MobileAutomationSupport
@@ -51,6 +53,7 @@ targets:
         UIBackgroundModes:
           - audio
           - screen-capture
+        NSMicrophoneUsageDescription: "The microphone is used to talk with the agent during a voice call. The audio is sent to OpenAI."
         NSScreenCaptureUsageDescription: "The agent sees the screen while it controls this device. When you use a cloud model provider, screenshots are sent to that provider."
     scheme: {}
     settings:

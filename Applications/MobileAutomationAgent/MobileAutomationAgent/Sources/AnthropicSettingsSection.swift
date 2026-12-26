@@ -12,6 +12,9 @@ struct AnthropicSettingsSection: View {
     @Binding
     var errorMessage: String?
 
+    @State
+    private var hasStoredKey: Bool = false
+
     @AppStorage(Configuration.UserDefaultsKey.anthropicModel)
     private var model: String?
 
@@ -23,6 +26,7 @@ struct AnthropicSettingsSection: View {
             title: "Anthropic API Key",
             placeholder: "sk-ant-...",
             keyName: .anthropic,
+            hasStoredKey: $hasStoredKey,
             errorMessage: $errorMessage
         )
 

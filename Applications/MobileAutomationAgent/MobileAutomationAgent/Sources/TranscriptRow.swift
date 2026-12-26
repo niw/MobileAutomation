@@ -8,12 +8,20 @@
 import AgentSupport
 import Foundation
 import SwiftUI
+import VoiceSupport
 
 struct TranscriptRow: View {
     var entry: TurnEntry
 
     var body: some View {
         switch entry {
+        case .speech(_, let speaker, let text):
+            switch speaker {
+            case .user:
+                row(label: "You", color: .blue, body: text)
+            case .assistant:
+                row(label: "Voice", color: .pink, body: text)
+            }
         case .userGoal(_, let text):
             row(label: "Goal", color: .blue, body: text)
         case .assistantText(_, let text):

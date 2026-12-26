@@ -16,6 +16,7 @@ struct AppDelegateEnvironmentViewModifier: ViewModifier {
         content
             .environment(appDelegate.agentService.eraseToAnyAgentService())
             .environment(appDelegate.screenCaptureService.eraseToAnyScreenCaptureService())
+            .environment(appDelegate.voiceCallService.eraseToAnyVoiceCallService())
     }
 }
 

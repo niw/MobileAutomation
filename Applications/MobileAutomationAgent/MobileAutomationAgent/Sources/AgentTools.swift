@@ -49,6 +49,10 @@ final actor AgentToolDispatcher: ToolDispatcher {
     private var seenScreen: ScreenBitmap?
     private var seenPointer: CGPoint?
 
+    private var isClosed = false
+    private var activeCalls = 0
+    private var closeWaiters: [CheckedContinuation<Void, Never>] = []
+
     init(
         client: Client,
         captureScreen: @escaping ScreenCapture,
@@ -61,7 +65,37 @@ final actor AgentToolDispatcher: ToolDispatcher {
         self.ledBlinker = ledBlinker
     }
 
+    /// Returns when the input of a stopped run is complete, after which this
+    /// sends nothing anymore. Another run can then use the device.
+    func close() async {
+        isClosed = true
+        while activeCalls > 0 {
+            await withCheckedContinuation { continuation in
+                closeWaiters.append(continuation)
+            }
+        }
+        try? await ejectIfNeeded()
+    }
+
+    private func endCall() {
+        activeCalls -= 1
+        guard activeCalls == 0 else {
+            return
+        }
+        for waiter in closeWaiters {
+            waiter.resume()
+        }
+        closeWaiters.removeAll()
+    }
+
     func dispatch(name: String, input: JSONValue) async -> ToolOutput {
+        guard !isClosed else {
+            return .error("stopped")
+        }
+        activeCalls += 1
+        defer {
+            endCall()
+        }
         guard input.objectValue != nil else {
             return .error("invalid arguments")
         }
@@ -73,6 +107,13 @@ final actor AgentToolDispatcher: ToolDispatcher {
     }
 
     func observe() async -> ToolOutput {
+        guard !isClosed else {
+            return .error("stopped")
+        }
+        activeCalls += 1
+        defer {
+            endCall()
+        }
         try? await ejectIfNeeded()
         await settle()
         guard let screen = await captureScreen() else {
@@ -117,6 +158,7 @@ final actor AgentToolDispatcher: ToolDispatcher {
                 try move(to: target)
                 try await Task.sleep(for: Self.pointerMoveDelay)
             }
+            try Task.checkCancellation()
             ledBlinker.advance()
             try client.absoluteMouseButton(button, pressed: true)
             // Always releases, so that a stopped run leaves no button down.
@@ -143,7 +185,7 @@ final actor AgentToolDispatcher: ToolDispatcher {
             guard let usage = input["usage"]?.intValue.flatMap(UInt8.init(exactly:)) else {
                 throw InputError(description: "missing or out-of-range `usage`")
             }
-            await prepareKeys()
+            try await prepareKeys()
             try await tapKey(usage: usage, modifiers: Self.modifiers(from: input["modifiers"]))
             return "key \(String(format: "0x%02X", usage)) pressed"
 
@@ -152,12 +194,12 @@ final actor AgentToolDispatcher: ToolDispatcher {
                 throw InputError(description: "missing `text`")
             }
             try Self.validate(text)
-            await prepareKeys()
+            try await prepareKeys()
             try await type(text)
             return "typed \(text.count) chars"
 
         case "keyboard_toggle_software_keyboard":
-            await prepareKeys()
+            try await prepareKeys()
             if needsEject {
                 try await ejectIfNeeded()
             } else {
@@ -172,7 +214,7 @@ final actor AgentToolDispatcher: ToolDispatcher {
             guard let shortcut = KeyboardCommand(rawValue: raw) else {
                 throw InputError(description: "unknown shortcut: \(raw)")
             }
-            await prepareKeys()
+            try await prepareKeys()
             try await send(shortcut)
             return "shortcut \(raw) sent"
 
@@ -181,7 +223,7 @@ final actor AgentToolDispatcher: ToolDispatcher {
                 throw InputError(description: "missing `name`")
             }
             try Self.validate(name)
-            await prepareKeys()
+            try await prepareKeys()
             try await send(.spotlight)
             await settle()
             try await type(name)
@@ -248,10 +290,11 @@ final actor AgentToolDispatcher: ToolDispatcher {
     }
 
     /// A click may still be moving the focus. Consecutive keys need no wait.
-    private func prepareKeys() async {
+    private func prepareKeys() async throws {
         if pendingInput?.kind == .pointer {
             await settle()
         }
+        try Task.checkCancellation()
     }
 
     private func move(to target: CGPoint) throws {

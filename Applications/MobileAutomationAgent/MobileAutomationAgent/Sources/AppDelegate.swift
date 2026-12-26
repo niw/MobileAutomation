@@ -15,14 +15,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
 
     let screenCaptureService: ScreenCaptureService
     let agentService: AgentService
+    let voiceCallService: VoiceCallService
 
-    private let backgroundAudioManager = BackgroundAudioManager()
+    private let backgroundAudioManager: BackgroundAudioManager
 
     override init() {
         let screenCaptureService = ScreenCaptureService()
         self.screenCaptureService = screenCaptureService
         let captureScale = Self.captureScale
-        agentService = AgentService(
+        let agentService = AgentService(
             captureScreen: {
                 await screenCaptureService.capture(scale: captureScale)
             },
@@ -30,6 +31,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
                 await screenCaptureService.settle(since: start)
             }
         )
+        self.agentService = agentService
+        let backgroundAudioManager = BackgroundAudioManager()
+        self.backgroundAudioManager = backgroundAudioManager
+        voiceCallService = VoiceCallService(agentService: agentService) { isInCall in
+            backgroundAudioManager.isInCall = isInCall
+        }
 
         super.init()
     }
@@ -43,11 +50,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {
-        backgroundAudioManager.start()
+        backgroundAudioManager.isInBackground = true
     }
 
     func applicationWillEnterForeground(_ application: UIApplication) {
-        backgroundAudioManager.stop()
+        backgroundAudioManager.isInBackground = false
     }
 
     nonisolated func userNotificationCenter(

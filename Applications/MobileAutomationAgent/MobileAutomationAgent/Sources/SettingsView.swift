@@ -15,6 +15,9 @@ struct SettingsView: View {
     @State
     private var errorMessage: String?
 
+    @State
+    private var hasOpenAIKey: Bool = false
+
     @AppStorage(Configuration.UserDefaultsKey.provider)
     private var providerRaw: String?
 
@@ -50,7 +53,7 @@ struct SettingsView: View {
             case .anthropic:
                 AnthropicSettingsSection(errorMessage: $errorMessage)
             case .openai:
-                OpenAISettingsSection(errorMessage: $errorMessage)
+                OpenAISettingsSection(hasApiKey: $hasOpenAIKey, errorMessage: $errorMessage)
             case .foundationModel:
                 FoundationModelSettingsSection()
             }
@@ -78,6 +81,17 @@ struct SettingsView: View {
             } footer: {
                 Text("Detailed ships full recipes; Concise trims the brief for compact-context models like Foundation Model. Applies to the next run.")
             }
+
+            VoiceSettingsSection(
+                showsApiKeyField: provider != .openai,
+                hasApiKey: $hasOpenAIKey,
+                errorMessage: $errorMessage
+            )
+        }
+        .onAppear {
+            // The key field may be below the visible part, where it is not
+            // loaded yet.
+            hasOpenAIKey = (try? AgentServiceKeyStore.read(for: .openai)) != nil
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)

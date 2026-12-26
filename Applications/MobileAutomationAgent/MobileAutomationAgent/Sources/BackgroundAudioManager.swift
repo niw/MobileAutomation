@@ -8,37 +8,66 @@
 import AVFoundation
 import Foundation
 
+/// Keeps the app running in the background by playing audio.
+///
+/// A voice call does the same by itself, and has its own audio session
+/// settings. Changing or deactivating the session would break the call, so this
+/// leaves the session alone during one.
 @MainActor
 final class BackgroundAudioManager {
+    var isInBackground: Bool = false {
+        didSet {
+            update()
+        }
+    }
+
+    var isInCall: Bool = false {
+        didSet {
+            update()
+        }
+    }
+
     private let audioPlayer: AVPlayer
+    private var isPlaying: Bool = false
 
     init() {
         let playerItem = AVPlayerItem(url: URL(fileURLWithPath: ""))
         audioPlayer = AVPlayer(playerItem: playerItem)
+    }
 
-        do {
-            try AVAudioSession.sharedInstance()
-                .setCategory(.playback, mode: .default, options: .mixWithOthers)
-        } catch {
-            print("Error setting up background audio session: \(error)")
+    private func update() {
+        let shouldPlay = isInBackground && !isInCall
+        guard shouldPlay != isPlaying else {
+            return
+        }
+        isPlaying = shouldPlay
+        if shouldPlay {
+            start()
+        } else {
+            stop()
         }
     }
 
-    private func setActive(_ state: Bool) {
+    private func start() {
         do {
-            try AVAudioSession.sharedInstance().setActive(state)
+            let audioSession = AVAudioSession.sharedInstance()
+            try audioSession.setCategory(.playback, mode: .default, options: .mixWithOthers)
+            try audioSession.setActive(true)
         } catch {
-            print("Error setting background audio state: \(error)")
+            print("Error starting background audio: \(error)")
         }
-    }
-
-    func start() {
-        setActive(true)
         audioPlayer.play()
     }
 
-    func stop() {
+    private func stop() {
         audioPlayer.pause()
-        setActive(false)
+        guard !isInCall else {
+            return
+        }
+        do {
+            try AVAudioSession.sharedInstance().setActive(false)
+        } catch {
+            print("Error stopping background audio: \(error)")
+        }
     }
 }

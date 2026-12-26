@@ -205,6 +205,26 @@ With Anthropic or OpenAI, screenshots of the entire screen are sent to the
 provider during a run. To start faster, the app also sends the system prompt
 and tool definitions before you tap **Run**, which costs a small amount.
 
+### Voice call
+
+You can talk with the agent while it works, also while other apps are open.
+[GPT-Live](https://developers.openai.com/api/docs/guides/live) listens and
+speaks. The model provider selected in **Settings** still controls the device.
+
+1. Store an OpenAI API key in **Settings** and turn on **Voice Call
+   (GPT-Live)**. The key is needed for any model provider.
+2. Connect the controller and start the screen capture.
+3. Tap the phone button next to **Run**, and say what you want.
+
+A new request, a correction or "stop" interrupts the current run. Hanging up
+does not. The call ends by itself after 3 minutes without speech or a run.
+
+During a call, the microphone audio is sent to OpenAI. A call costs $0.05 per
+minute, also while nobody speaks, and the model that controls the device is
+billed separately.
+
+### Speed
+
 These options in **Settings** trade speed against accuracy and cost:
 
 - **Reasoning Effort** — `Low` is the default and the fastest. Raise it if the

@@ -14,13 +14,13 @@ struct ApiKeySecureField: View {
     var keyName: AgentServiceKeyStore.Name
 
     @Binding
+    var hasStoredKey: Bool
+
+    @Binding
     var errorMessage: String?
 
     @State
     private var apiKey: String = ""
-
-    @State
-    private var hasStoredKey: Bool = false
 
     var body: some View {
         Section {
@@ -78,6 +78,8 @@ struct ApiKeySecureField: View {
 
 #Preview {
     @Previewable @State
+    var hasStoredKey = false
+    @Previewable @State
     var errorMessage: String?
     NavigationStack {
         Form {
@@ -85,6 +87,7 @@ struct ApiKeySecureField: View {
                 title: "API Key",
                 placeholder: "sk-...",
                 keyName: .anthropic,
+                hasStoredKey: $hasStoredKey,
                 errorMessage: $errorMessage
             )
         }

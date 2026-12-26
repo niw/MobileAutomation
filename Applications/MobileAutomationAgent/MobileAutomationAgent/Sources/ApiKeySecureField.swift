@@ -9,8 +9,7 @@ import Foundation
 import SwiftUI
 
 struct ApiKeySecureField: View {
-    var title: String
-    var placeholder: String
+    var providerName: String
     var keyName: AgentServiceKeyStore.Name
 
     @Binding
@@ -22,21 +21,42 @@ struct ApiKeySecureField: View {
     @State
     private var apiKey: String = ""
 
+    @State
+    private var isDeletionPresented: Bool = false
+
     var body: some View {
-        Section {
-            SecureField(placeholder, text: $apiKey)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .onChange(of: apiKey) { _, newValue in
-                    updateApiKey(newValue)
+        LabeledContent("API Key") {
+            HStack {
+                SecureField("Not Set", text: $apiKey)
+                    .multilineTextAlignment(.trailing)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onChange(of: apiKey) { _, newValue in
+                        updateApiKey(newValue)
+                    }
+                if hasStoredKey {
+                    Button(role: .destructive) {
+                        isDeletionPresented = true
+                    } label: {
+                        Label("Delete API Key", systemImage: "xmark.circle.fill")
+                            .labelStyle(.iconOnly)
+                            // A larger area to tap, without a higher row.
+                            .padding(12)
+                            .contentShape(.rect)
+                            .padding(-12)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.tertiary)
+                    .confirmationDialog(
+                        "Delete the \(providerName) API key from this device?",
+                        isPresented: $isDeletionPresented,
+                        titleVisibility: .visible
+                    ) {
+                        Button("Delete API Key", role: .destructive) {
+                            apiKey = ""
+                        }
+                    }
                 }
-        } header: {
-            Text(title)
-        } footer: {
-            if hasStoredKey {
-                Text("Stored in the Keychain.")
-            } else {
-                Text("Not stored.")
             }
         }
         .onAppear {
@@ -84,8 +104,7 @@ struct ApiKeySecureField: View {
     NavigationStack {
         Form {
             ApiKeySecureField(
-                title: "API Key",
-                placeholder: "sk-...",
+                providerName: "Anthropic",
                 keyName: .anthropic,
                 hasStoredKey: $hasStoredKey,
                 errorMessage: $errorMessage

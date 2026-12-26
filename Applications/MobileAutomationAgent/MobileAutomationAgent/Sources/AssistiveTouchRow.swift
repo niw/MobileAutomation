@@ -19,6 +19,9 @@ struct AssistiveTouchRow: View {
         case notWorking
     }
 
+    @Binding
+    var status: Status
+
     @Environment(AnyAgentService.self)
     private var service
 
@@ -26,46 +29,29 @@ struct AssistiveTouchRow: View {
     private var scenePhase
 
     @State
-    private var status: Status
-
-    @State
     private var target = PointerTarget()
 
     @State
     private var testTask: Task<Void, Never>?
 
-    init(status: Status = .untested) {
-        _status = State(initialValue: status)
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label {
-                VStack(alignment: .leading) {
-                    Text("AssistiveTouch")
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            } icon: {
-                icon
-            }
-            HStack {
-                Spacer()
-                Button("Test") {
-                    test()
-                }
-                .disabled(!service.isConnected || service.isRunning || status == .testing)
-                .overlay {
-                    if status == .testing {
-                        PointerTargetView(target: target)
-                    }
-                }
-                Button("Settings") {
-                    openSettings()
-                }
+        SetupRow(
+            title: "AssistiveTouch",
+            systemImage: "cursorarrow.rays",
+            status: rowStatus,
+            message: Text(message),
+            link: SetupRowLink(title: "Open Settings", action: openSettings)
+        ) {
+            Button("Test") {
+                test()
             }
             .buttonStyle(.bordered)
+            .disabled(!service.isConnected || service.isRunning || status == .testing)
+            .overlay {
+                if status == .testing {
+                    PointerTargetView(target: target)
+                }
+            }
         }
         .onChange(of: scenePhase) {
             // The user may change the setting while this app is not visible.
@@ -81,28 +67,26 @@ struct AssistiveTouchRow: View {
     private var message: LocalizedStringKey {
         switch status {
         case .untested:
-            "Turn it on to let the agent use the pointer."
+            "Not tested"
         case .testing:
-            "Clicking the Test button with the controller…"
+            "Testing…"
         case .working:
-            "The pointer works."
+            "The pointer works"
         case .notWorking:
-            "The test click did not arrive. Turn on AssistiveTouch and test again."
+            "The test click did not arrive"
         }
     }
 
-    @ViewBuilder
-    private var icon: some View {
+    private var rowStatus: SetupRowStatus {
         switch status {
-        case .untested, .testing:
-            Image(systemName: "cursorarrow.rays")
-                .foregroundStyle(.secondary)
+        case .untested:
+            .inactive
+        case .testing:
+            .busy
         case .working:
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(.green)
+            .ready
         case .notWorking:
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
+            .problem
         }
     }
 
@@ -142,10 +126,10 @@ struct AssistiveTouchRow: View {
 
 #Preview {
     List {
-        AssistiveTouchRow()
-        AssistiveTouchRow(status: .testing)
-        AssistiveTouchRow(status: .working)
-        AssistiveTouchRow(status: .notWorking)
+        AssistiveTouchRow(status: .constant(.untested))
+        AssistiveTouchRow(status: .constant(.testing))
+        AssistiveTouchRow(status: .constant(.working))
+        AssistiveTouchRow(status: .constant(.notWorking))
     }
     .environment(
         PreviewAgentService(connectionState: .connected(deviceName: "Pico Controller"))

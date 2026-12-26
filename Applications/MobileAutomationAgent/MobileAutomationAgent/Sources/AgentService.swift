@@ -76,8 +76,12 @@ protocol AgentServiceProtocol: AnyObject, Observable {
     var transcript: [TurnEntry] { get }
     var runState: AgentRunState { get }
     var goal: String { get set }
+    /// The selected provider, if it needs an API key that is not stored.
+    var missingKeyProvider: AgentProvider? { get }
     var lastError: String? { get set }
 
+    /// Call this when the settings may have changed.
+    func updateAvailability()
     func connect()
     func disconnect()
     func clearTranscript()
@@ -143,6 +147,14 @@ final class AnyAgentService: AgentServiceProtocol {
         set {
             service.lastError = newValue
         }
+    }
+
+    var missingKeyProvider: AgentProvider? {
+        service.missingKeyProvider
+    }
+
+    func updateAvailability() {
+        service.updateAvailability()
     }
 
     func connect() {
@@ -214,6 +226,7 @@ final class AgentService: AgentServiceProtocol {
     var connectionState: ConnectionState = .disconnected
     var transcript: [TurnEntry] = []
     var runState: AgentRunState = .idle
+    private(set) var missingKeyProvider: AgentProvider?
     var lastError: String?
 
     private var _goal: String = Configuration.lastGoal
@@ -266,6 +279,13 @@ final class AgentService: AgentServiceProtocol {
     init(captureScreen: @escaping ScreenCapture, settleScreen: @escaping ScreenSettle) {
         self.captureScreen = captureScreen
         self.settleScreen = settleScreen
+        updateAvailability()
+    }
+
+    func updateAvailability() {
+        let provider = Configuration.provider
+        let isKeyMissing = provider != .foundationModel && remoteModel(for: provider) == nil
+        missingKeyProvider = isKeyMissing ? provider : nil
     }
 
     func connect() {
@@ -604,6 +624,7 @@ final class PreviewAgentService: AgentServiceProtocol {
     var transcript: [TurnEntry]
     var runState: AgentRunState
     var goal: String
+    var missingKeyProvider: AgentProvider?
     var lastError: String?
 
     init(
@@ -611,13 +632,18 @@ final class PreviewAgentService: AgentServiceProtocol {
         transcript: [TurnEntry] = [],
         runState: AgentRunState = .idle,
         goal: String = "",
+        missingKeyProvider: AgentProvider? = nil,
         lastError: String? = nil
     ) {
         self.connectionState = connectionState
         self.transcript = transcript
         self.runState = runState
         self.goal = goal
+        self.missingKeyProvider = missingKeyProvider
         self.lastError = lastError
+    }
+
+    func updateAvailability() {
     }
 
     func connect() {

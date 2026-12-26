@@ -23,6 +23,10 @@ protocol VoiceCallServiceProtocol: AnyObject, Observable {
     var state: VoiceCallState { get }
     /// Whether voice calls are turned on and an OpenAI API key is stored.
     var isAvailable: Bool { get }
+    /// When the current call started.
+    var startDate: Date? { get }
+    /// What the user said last in the current call.
+    var lastSpeech: String? { get }
     var lastError: String? { get set }
 
     /// Call this when the settings may have changed.
@@ -46,6 +50,14 @@ final class AnyVoiceCallService: VoiceCallServiceProtocol {
 
     var isAvailable: Bool {
         service.isAvailable
+    }
+
+    var startDate: Date? {
+        service.startDate
+    }
+
+    var lastSpeech: String? {
+        service.lastSpeech
     }
 
     var lastError: String? {
@@ -104,11 +116,17 @@ final class VoiceCallService: VoiceCallServiceProtocol {
     private(set) var state: VoiceCallState = .idle {
         didSet {
             agentService.isNotificationSilent = state == .active
+            if state == .idle {
+                startDate = nil
+                lastSpeech = nil
+            }
             onCallChange(state != .idle)
         }
     }
 
     private(set) var isAvailable: Bool = false
+    private(set) var startDate: Date?
+    private(set) var lastSpeech: String?
     var lastError: String?
 
     @ObservationIgnored
@@ -288,6 +306,7 @@ final class VoiceCallService: VoiceCallServiceProtocol {
         }
         switch event {
         case .started:
+            startDate = .now
             state = .active
             hangUpWhenIdle()
             if let currentRun {
@@ -319,6 +338,7 @@ final class VoiceCallService: VoiceCallServiceProtocol {
         guard fragment.speaker == .user else {
             return
         }
+        lastSpeech = utterance.text
         if isNewUtterance {
             // The user is likely about to ask for something.
             agentService.prepareRun()
@@ -486,11 +506,20 @@ final class VoiceCallService: VoiceCallServiceProtocol {
 final class PreviewVoiceCallService: VoiceCallServiceProtocol {
     var state: VoiceCallState
     var isAvailable: Bool
+    var startDate: Date?
+    var lastSpeech: String?
     var lastError: String?
 
-    init(state: VoiceCallState = .idle, isAvailable: Bool = false) {
+    init(
+        state: VoiceCallState = .idle,
+        isAvailable: Bool = false,
+        startDate: Date? = nil,
+        lastSpeech: String? = nil
+    ) {
         self.state = state
         self.isAvailable = isAvailable
+        self.startDate = startDate
+        self.lastSpeech = lastSpeech
     }
 
     func updateAvailability() {

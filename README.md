@@ -193,16 +193,15 @@ it on the device that is connected to the Pico controller.
 1. Enable **AssistiveTouch** on the iPhone under **Settings → Accessibility
    → Touch → AssistiveTouch** so the agent's mouse actions drive an
    on-screen pointer. Also turn on **Show Onscreen Keyboard** there, so that the
-   agent can use the onscreen keyboard. The app has a button that opens these
-   settings.
+   agent can use the onscreen keyboard. **Open Settings** under
+   **AssistiveTouch** opens these settings.
 2. Open **Settings** and provide an API key for your chosen model provider
    (Anthropic or OpenAI), or select the on-device Foundation Model. The
    Foundation Model does not receive screenshots.
-3. Connect to the Pico controller from the **Device** section. Tap **Test**
-   there to check that the pointer works. It clicks the button once with the
-   controller.
-4. Tap **Start** in the **Screen** section and allow sharing the entire
-   screen so the agent can see it.
+3. Tap **Connect** next to **Controller**. Then tap **Test** to check that the
+   pointer works. It clicks the button once with the controller.
+4. Tap **Start** next to **Screen Capture** and allow sharing the entire screen
+   so the agent can see it.
 5. Enter a goal (e.g. "Open Settings and toggle Wi-Fi.") and tap **Run**.
 6. Follow progress in the transcript; tap **Stop** to end the run.
 
@@ -216,8 +215,9 @@ You can talk with the agent while it works, also while other apps are open.
 [GPT-Live](https://developers.openai.com/api/docs/guides/live) listens and
 speaks. The model provider selected in **Settings** still controls the device.
 
-1. Store an OpenAI API key in **Settings** and turn on **Voice Call
-   (GPT-Live)**. The key is needed for any model provider.
+1. In **Settings**, select OpenAI as the provider and store an API key. Voice
+   calls need it with any provider, so you can select another one afterwards.
+   Then turn on **Voice Call**.
 2. Connect the controller and start the screen capture.
 3. Tap the phone button next to **Run**, and say what you want.
 
@@ -227,6 +227,9 @@ does not. The call ends by itself after 3 minutes without speech or a run.
 During a call, the microphone audio is sent to OpenAI. A call costs $0.05 per
 minute, also while nobody speaks, and the model that controls the device is
 billed separately.
+
+During a call, the main screen shows the call in place of the goal, and **Stop**
+is next to **Running…**.
 
 ### Speed
 

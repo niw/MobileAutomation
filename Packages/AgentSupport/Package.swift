@@ -22,6 +22,15 @@ let package = Package(
                 "AppSupport",
             ]
         ),
+        .library(
+            name: "VoiceSupport",
+            targets: [
+                "VoiceSupport",
+            ]
+        ),
+    ],
+    dependencies: [
+        .package(url: "https://github.com/stasel/WebRTC", exact: "159.0.0"),
     ],
     targets: [
         .target(
@@ -29,6 +38,19 @@ let package = Package(
         ),
         .target(
             name: "AppSupport"
+        ),
+        .target(
+            name: "VoiceSupport",
+            dependencies: [
+                .product(name: "WebRTC", package: "WebRTC"),
+            ]
+        ),
+        .testTarget(
+            name: "VoiceSupportTests",
+            dependencies: [
+                "VoiceSupport",
+                .product(name: "WebRTC", package: "WebRTC"),
+            ]
         ),
     ]
 )

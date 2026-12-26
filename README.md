@@ -229,7 +229,8 @@ minute, also while nobody speaks, and the model that controls the device is
 billed separately.
 
 During a call, the main screen shows the call in place of the goal, and **Stop**
-is next to **Running…**.
+is next to **Running…**. A Live Activity shows the duration, the request and what
+the agent does, and has a button to hang up.
 
 ### Speed
 

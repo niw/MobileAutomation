@@ -274,11 +274,16 @@ final class AgentService: AgentServiceProtocol {
     private var entryCounter: UInt64 = 0
 
     @ObservationIgnored
-    private let liveActivity = LiveActivityManager()
+    private let liveActivity: LiveActivityManager
 
-    init(captureScreen: @escaping ScreenCapture, settleScreen: @escaping ScreenSettle) {
+    init(
+        captureScreen: @escaping ScreenCapture,
+        settleScreen: @escaping ScreenSettle,
+        liveActivity: LiveActivityManager
+    ) {
         self.captureScreen = captureScreen
         self.settleScreen = settleScreen
+        self.liveActivity = liveActivity
         updateAvailability()
     }
 

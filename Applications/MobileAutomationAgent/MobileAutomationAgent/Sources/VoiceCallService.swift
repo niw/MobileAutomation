@@ -116,9 +116,17 @@ final class VoiceCallService: VoiceCallServiceProtocol {
     private(set) var state: VoiceCallState = .idle {
         didSet {
             agentService.isNotificationSilent = state == .active
-            if state == .idle {
+            switch state {
+            case .connecting:
+                liveActivity.startCall()
+            case .active:
+                liveActivity.callDidConnect(at: startDate ?? .now)
+            case .ending:
+                break
+            case .idle:
                 startDate = nil
                 lastSpeech = nil
+                liveActivity.endCall()
             }
             onCallChange(state != .idle)
         }
@@ -131,6 +139,9 @@ final class VoiceCallService: VoiceCallServiceProtocol {
 
     @ObservationIgnored
     private let agentService: AgentService
+
+    @ObservationIgnored
+    private let liveActivity: LiveActivityManager
 
     /// Receives whether a call uses the audio session.
     @ObservationIgnored
@@ -173,8 +184,13 @@ final class VoiceCallService: VoiceCallServiceProtocol {
     @ObservationIgnored
     private var lastProgressTime: ContinuousClock.Instant?
 
-    init(agentService: AgentService, onCallChange: @escaping (Bool) -> Void) {
+    init(
+        agentService: AgentService,
+        liveActivity: LiveActivityManager,
+        onCallChange: @escaping (Bool) -> Void
+    ) {
         self.agentService = agentService
+        self.liveActivity = liveActivity
         self.onCallChange = onCallChange
         updateAvailability()
         agentService.onRunUpdate = { [weak self] update in

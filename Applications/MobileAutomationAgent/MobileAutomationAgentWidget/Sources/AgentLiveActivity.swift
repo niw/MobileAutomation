@@ -27,9 +27,12 @@ struct AgentLiveActivity: Widget {
                         .foregroundStyle(.secondary)
                 }
                 DynamicIslandExpandedRegion(.center) {
-                    Text(context.state.statusText)
-                        .font(.headline)
-                        .lineLimit(1)
+                    // The icon is enough for a question, which needs the space.
+                    if context.state.question == nil {
+                        Text(context.state.statusText)
+                            .font(.headline)
+                            .lineLimit(1)
+                    }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     details(state: context.state)
@@ -81,14 +84,18 @@ struct AgentLiveActivity: Widget {
     private func details(state: AgentActivityAttributes.ContentState) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(state.goal ?? "Say what you want the agent to do.")
-                    .font(.subheadline)
-                    .lineLimit(2)
-                if let last = state.lastUpdate, !last.isEmpty {
-                    Text(last)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                if let question = state.question {
+                    self.question(question)
+                } else {
+                    Text(state.goal ?? "Say what you want the agent to do.")
+                        .font(.subheadline)
                         .lineLimit(2)
+                    if let last = state.lastUpdate, !last.isEmpty {
+                        Text(last)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -106,6 +113,34 @@ struct AgentLiveActivity: Widget {
     }
 
     @ViewBuilder
+    private func question(_ question: AgentActivityAttributes.Question) -> some View {
+        // Nobody should agree to something that is cut off.
+        Text(question.text)
+            .font(.footnote)
+            .lineLimit(4)
+            .fixedSize(horizontal: false, vertical: true)
+        if question.choices.isEmpty {
+            Text("Tap to answer in the app.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else {
+            HStack(spacing: 8) {
+                ForEach(Array(question.choices.enumerated()), id: \.offset) { index, choice in
+                    Button(intent: AnswerIntent(questionID: question.id, choice: index)) {
+                        Text(choice)
+                            .font(.subheadline.weight(.medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+            }
+            .buttonStyle(.bordered)
+            .padding(.top, 4)
+        }
+    }
+
+    @ViewBuilder
     private func statusIcon(state: AgentActivityAttributes.ContentState) -> some View {
         switch state.phase {
         case .waiting:
@@ -114,6 +149,9 @@ struct AgentLiveActivity: Widget {
         case .running:
             Image(systemName: "play.circle.fill")
                 .foregroundStyle(.blue)
+        case .asking:
+            Image(systemName: "questionmark.circle.fill")
+                .foregroundStyle(.orange)
         case .succeeded:
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(.green)

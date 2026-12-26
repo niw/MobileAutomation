@@ -40,7 +40,7 @@ final class LiveActivityManager {
             return
         }
         // A run that is already in progress keeps its state.
-        if state.phase != .running {
+        if !isWorking {
             state = ContentState(phase: .waiting, statusText: "Connecting…")
         }
         state.isInCall = true
@@ -58,14 +58,14 @@ final class LiveActivityManager {
         show()
     }
 
-    /// A run that is still in progress keeps the activity.
+    /// A run or question that is still open keeps the activity.
     func endCall() {
         guard state.isInCall else {
             return
         }
         state.isInCall = false
         state.callStartDate = nil
-        if state.phase == .running {
+        if isWorking {
             show()
         } else {
             end(dismissalPolicy: .immediate)
@@ -73,6 +73,10 @@ final class LiveActivityManager {
     }
 
     // MARK: - Run
+
+    private var isWorking: Bool {
+        state.phase == .running || state.phase == .asking
+    }
 
     func start(goal: String) {
         state = ContentState(
@@ -105,10 +109,29 @@ final class LiveActivityManager {
         finishRun(dismissalPolicy: .after(.now + 30))
     }
 
-    func stop() {
+    /// The answer starts another run, or stops this.
+    ///
+    /// NOTE: This has no alert, because there is a notification as well.
+    func ask(_ question: PendingQuestion) {
         guard state.phase == .running else {
             return
         }
+        state.phase = .asking
+        state.statusText = "Question"
+        state.lastUpdate = nil
+        state.question = AgentActivityAttributes.Question(
+            id: question.id,
+            text: question.text,
+            choices: question.choices
+        )
+        show()
+    }
+
+    func stop() {
+        guard isWorking else {
+            return
+        }
+        state.question = nil
         state.phase = .stopped
         state.statusText = "Stopped"
         state.lastUpdate = nil

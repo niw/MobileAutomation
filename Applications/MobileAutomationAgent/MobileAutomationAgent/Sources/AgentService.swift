@@ -22,6 +22,8 @@ enum ConnectionState {
 enum AgentRunState {
     case idle
     case running
+    /// The last run ended with this question. The answer starts another one.
+    case waiting(PendingQuestion)
     case finished(success: Bool, summary: String?)
     case failed(message: String)
 }
@@ -32,6 +34,11 @@ enum AgentRunUpdate {
     case text(String)
     case action(String)
     case actionFailed(String)
+    case asked(PendingQuestion)
+    /// The user answered in the app, a notification or the Live Activity.
+    case answered(question: PendingQuestion, text: String)
+    /// The question needs no answer anymore.
+    case dismissed
     case finished(success: Bool, summary: String?)
     case failed(message: String)
     case stopped
@@ -48,6 +55,8 @@ enum TurnEntry: Identifiable {
     case toolUse(id: UInt64, useId: String, name: String, input: JSONValue)
     case toolResult(id: UInt64, useId: String, name: String, content: String, isError: Bool)
     case observation(id: UInt64, content: String, isError: Bool, image: UIImage?)
+    case question(id: UInt64, text: String, choices: [String])
+    case answer(id: UInt64, text: String)
     case finished(id: UInt64, summary: String?, success: Bool?, stopReason: String)
     case error(id: UInt64, message: String)
 
@@ -59,6 +68,8 @@ enum TurnEntry: Identifiable {
              .toolUse(let id, _, _, _),
              .toolResult(let id, _, _, _, _),
              .observation(let id, _, _, _),
+             .question(let id, _, _),
+             .answer(let id, _),
              .finished(let id, _, _, _),
              .error(let id, _):
             id
@@ -88,7 +99,11 @@ protocol AgentServiceProtocol: AnyObject, Observable {
     /// Shortens the start of a run that is likely to follow soon.
     func prepareRun()
     func startRun()
+    /// Also withdraws a pending question.
     func stopRun()
+    /// Returns `false` without doing anything unless the question is pending.
+    @discardableResult
+    func answer(_ answer: PendingQuestion.Answer, to id: PendingQuestion.ID) -> Bool
     /// Clicks while no run is in progress. `position` is from 0 to 1 on each
     /// axis of the screen.
     func click(at position: CGPoint) async throws
@@ -107,6 +122,13 @@ extension AgentServiceProtocol {
             return true
         }
         return false
+    }
+
+    var pendingQuestion: PendingQuestion? {
+        if case .waiting(let question) = runState {
+            return question
+        }
+        return nil
     }
 }
 
@@ -179,6 +201,11 @@ final class AnyAgentService: AgentServiceProtocol {
 
     func stopRun() {
         service.stopRun()
+    }
+
+    @discardableResult
+    func answer(_ answer: PendingQuestion.Answer, to id: PendingQuestion.ID) -> Bool {
+        service.answer(answer, to: id)
     }
 
     func click(at position: CGPoint) async throws {
@@ -269,6 +296,18 @@ final class AgentService: AgentServiceProtocol {
     /// Set while the result of a run is spoken.
     @ObservationIgnored
     var isNotificationSilent: Bool = false
+
+    /// What the current run belongs to.
+    @ObservationIgnored
+    private var currentWork: AgentWork?
+
+    /// What the last run belonged to.
+    @ObservationIgnored
+    private(set) var previousWork: AgentWork?
+
+    /// Keeps the notification of a question and its removal in order.
+    @ObservationIgnored
+    private var questionTask: Task<Void, Never>?
 
     @ObservationIgnored
     private var entryCounter: UInt64 = 0
@@ -416,22 +455,33 @@ final class AgentService: AgentServiceProtocol {
     }
 
     /// Starts a run in place of the current one, if any. `title` is what the
-    /// user sees as the goal.
-    func startRun(goal: String, title: String) throws {
+    /// user sees as the goal. `work` is what this run continues, if anything.
+    func startRun(goal: String, title: String, continuing work: AgentWork? = nil) throws {
         guard case .connected = connectionState, let client else {
             throw AgentRunError(errorDescription: "Not connected.")
         }
         let runner = try makeRunner()
-        stopRun()
+        if let question = pendingQuestion {
+            // The Live Activity goes on with this run.
+            withdraw(question)
+        } else {
+            stopRun()
+        }
 
-        transcript.append(.userGoal(id: nextID(), text: title))
+        var work = work ?? AgentWork(request: title, goal: goal)
+        work.lastText = nil
+        work.outcome = nil
+        currentWork = work
+        transcript.append(
+            work.answers.isEmpty ? .userGoal(id: nextID(), text: title) : .answer(id: nextID(), text: title)
+        )
         runState = .running
         onRunUpdate?(.started(title: title))
 
         Task {
             await NotificationManager.requestAuthorizationIfNeeded()
         }
-        liveActivity.start(goal: title)
+        liveActivity.start(goal: work.request)
 
         let blinker = LEDBlinker(client: client)
         let dispatcher = AgentToolDispatcher(
@@ -489,6 +539,13 @@ final class AgentService: AgentServiceProtocol {
     }
 
     func stopRun() {
+        if let question = pendingQuestion {
+            withdraw(question)
+            liveActivity.stop()
+            previousWork?.outcome?.append(" The user did not go on.")
+            onRunUpdate?(.dismissed)
+            return
+        }
         guard let run = activeRun else {
             return
         }
@@ -503,7 +560,110 @@ final class AgentService: AgentServiceProtocol {
         if case .running = runState {
             runState = .idle
             liveActivity.stop()
-            onRunUpdate?(.stopped)
+            publish(.stopped)
+        }
+    }
+
+    // MARK: - Questions
+
+    /// The current work, or else the last one.
+    var latestWork: AgentWork? {
+        guard var work = currentWork else {
+            return previousWork
+        }
+        work.outcome = "Interrupted by the latest request. The last action may be incomplete."
+        return work
+    }
+
+    private func ask(_ question: PendingQuestion) {
+        // The runner sends nothing after a question.
+        activeRun?.ledBlinker.turnOff()
+        activeRun = nil
+        transcript.append(.question(id: nextID(), text: question.text, choices: question.choices))
+        runState = .waiting(question)
+        publish(.asked(question))
+        let previousTask = questionTask
+        questionTask = Task { [isNotificationSilent] in
+            await previousTask?.value
+            await NotificationManager.notifyQuestion(question, isSilent: isNotificationSilent)
+        }
+        liveActivity.ask(question)
+    }
+
+    private func withdraw(_ question: PendingQuestion) {
+        runState = .idle
+        let previousTask = questionTask
+        questionTask = Task {
+            await previousTask?.value
+            NotificationManager.removeQuestion(question)
+        }
+    }
+
+    @discardableResult
+    func answer(_ answer: PendingQuestion.Answer, to id: PendingQuestion.ID) -> Bool {
+        guard let question = pendingQuestion,
+              question.id == id,
+              var work = previousWork,
+              let text = question.text(of: answer)
+        else {
+            return false
+        }
+        onRunUpdate?(.answered(question: question, text: text))
+        if question.isStop(answer) {
+            transcript.append(.answer(id: nextID(), text: text))
+            stopRun()
+            return true
+        }
+        work.answers.append(AgentWork.Answer(question: question.text, text: text))
+        work.outcome = nil
+        do {
+            try startRun(goal: work.continuedGoal, title: text, continuing: work)
+        } catch {
+            // The question is still pending, so the user can try again.
+            let message = error.localizedDescription
+            lastError = message
+            Task { [isNotificationSilent] in
+                await NotificationManager.notifyError(message: message, isSilent: isNotificationSilent)
+            }
+        }
+        return true
+    }
+
+    private func publish(_ update: AgentRunUpdate) {
+        updateWork(with: update)
+        onRunUpdate?(update)
+    }
+
+    private func updateWork(with update: AgentRunUpdate) {
+        guard var work = currentWork else {
+            return
+        }
+        switch update {
+        case .started, .answered, .dismissed:
+            return
+        case .text(let text):
+            work.lastText = text
+        case .action(let action):
+            work.actions.append(action)
+        case .actionFailed(let message):
+            if let index = work.actions.indices.last {
+                work.actions[index] += " (failed: \(message))"
+            }
+        case .asked(let question):
+            work.outcome = "Asked the user: \(question.text)"
+        case .finished(let success, let summary):
+            let result = summary.flatMap { $0.isEmpty ? nil : $0 } ?? work.lastText
+            work.outcome = result ?? (success ? "Done." : "Not done.")
+        case .failed(let message):
+            work.outcome = "The request failed. \(message)"
+        case .stopped:
+            work.outcome = "The user stopped this in the app."
+        }
+        if work.outcome == nil {
+            currentWork = work
+        } else {
+            currentWork = nil
+            previousWork = work
         }
     }
 
@@ -532,15 +692,15 @@ final class AgentService: AgentServiceProtocol {
         switch event {
         case .assistantText(let text):
             transcript.append(.assistantText(id: nextID(), text: text))
-            onRunUpdate?(.text(text))
+            publish(.text(text))
             liveActivity.update(statusText: "Thinking…", lastUpdate: text)
         case .toolUse(let useId, let name, let input):
             transcript.append(.toolUse(id: nextID(), useId: useId, name: name, input: input))
             liveActivity.update(statusText: name, lastUpdate: nil)
             if name == agentDoneToolName {
                 activeRun?.doneInput = input
-            } else {
-                onRunUpdate?(.action("\(name) \(TranscriptRow.compactJSON(input))"))
+            } else if name != agentAskToolName {
+                publish(.action("\(name) \(TranscriptRow.compactJSON(input))"))
             }
         case .toolResult(let useId, let name, let output):
             transcript.append(
@@ -554,14 +714,16 @@ final class AgentService: AgentServiceProtocol {
             )
             let statusText = output.isError ? "\(name) ✗" : "\(name) →"
             liveActivity.update(statusText: statusText, lastUpdate: output.content)
-            if name != agentDoneToolName {
+            if name == agentAskToolName {
+                break
+            } else if name != agentDoneToolName {
                 if output.isError {
-                    onRunUpdate?(.actionFailed(output.content))
+                    publish(.actionFailed(output.content))
                 }
             } else if !output.isError, let doneInput = activeRun?.doneInput {
                 // The runner still takes a last screenshot before it finishes.
                 // The spoken result does not have to wait for that.
-                onRunUpdate?(
+                publish(
                     .finished(
                         success: doneInput["success"]?.boolValue ?? true,
                         summary: doneInput["summary"]?.stringValue
@@ -588,7 +750,7 @@ final class AgentService: AgentServiceProtocol {
             )
             let successFlag = success ?? true
             runState = .finished(success: successFlag, summary: summary)
-            onRunUpdate?(.finished(success: successFlag, summary: summary))
+            publish(.finished(success: successFlag, summary: summary))
             Task { [isNotificationSilent] in
                 await NotificationManager.notifyFinished(
                     success: successFlag,
@@ -597,10 +759,14 @@ final class AgentService: AgentServiceProtocol {
                 )
             }
             liveActivity.finish(success: successFlag, summary: summary)
+        case .question(let question):
+            ask(PendingQuestion(question))
+        case .stepLimitReached(let limit):
+            ask(PendingQuestion(stepLimit: limit))
         case .error(let message):
             transcript.append(.error(id: nextID(), message: message))
             runState = .failed(message: message)
-            onRunUpdate?(.failed(message: message))
+            publish(.failed(message: message))
             Task { [isNotificationSilent] in
                 await NotificationManager.notifyError(message: message, isSilent: isNotificationSilent)
             }
@@ -616,7 +782,7 @@ final class AgentService: AgentServiceProtocol {
         run.ledBlinker.turnOff()
         if case .running = runState {
             runState = .idle
-            onRunUpdate?(.stopped)
+            publish(.stopped)
             Task { [isNotificationSilent] in
                 await NotificationManager.notifyStopped(isSilent: isNotificationSilent)
             }
@@ -671,6 +837,11 @@ final class PreviewAgentService: AgentServiceProtocol {
     }
 
     func stopRun() {
+    }
+
+    @discardableResult
+    func answer(_ answer: PendingQuestion.Answer, to id: PendingQuestion.ID) -> Bool {
+        false
     }
 
     func click(at position: CGPoint) async throws {

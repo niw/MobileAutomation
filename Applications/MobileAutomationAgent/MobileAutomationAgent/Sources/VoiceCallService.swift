@@ -98,6 +98,15 @@ final class VoiceCallService: VoiceCallServiceProtocol {
         var offset: Double
         /// Empty until any speech of the request has arrived.
         var request: String = ""
+        /// Whether the request answers a question of the agent.
+        var isAnswer: Bool = false
+    }
+
+    /// The run in progress.
+    private struct CurrentRun {
+        /// `nil` for a run that was not started by voice.
+        var delegationID: String?
+        var request: String
     }
 
     private static let model = "gpt-live-1.2"
@@ -173,10 +182,7 @@ final class VoiceCallService: VoiceCallServiceProtocol {
     private var delegation: Delegation?
 
     @ObservationIgnored
-    private var currentRun: VoiceRun?
-
-    @ObservationIgnored
-    private var previousRun: VoiceRun?
+    private var currentRun: CurrentRun?
 
     @ObservationIgnored
     private var lastActivityTime: ContinuousClock.Instant = .now
@@ -327,6 +333,8 @@ final class VoiceCallService: VoiceCallServiceProtocol {
             hangUpWhenIdle()
             if let currentRun {
                 think("The backend is already working on this request: \(currentRun.request)")
+            } else if let question = agentService.pendingQuestion {
+                think("The backend waits for the user's answer. Delegate it when you hear it. \(Self.describe(question))")
             }
         case .transcript(let fragment):
             handle(fragment)
@@ -404,24 +412,37 @@ final class VoiceCallService: VoiceCallServiceProtocol {
         delegation.request = [delegation.request, speech]
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+
+        // This may turn out to be a new request instead of an answer. The goal
+        // has everything that the model needs to tell.
+        var work = agentService.latestWork
+        if delegation.isAnswer, let index = work?.answers.indices.last {
+            work?.answers[index].text = delegation.request
+        } else if let question = agentService.pendingQuestion {
+            work?.answers.append(AgentWork.Answer(question: question.text, text: delegation.request))
+            delegation.isAnswer = true
+        }
         self.delegation = delegation
 
-        if var run = currentRun {
+        if let run = currentRun {
             if let oldID = run.delegationID, oldID != delegation.id {
                 think("Stopped, because the user made a newer request.", for: oldID)
             }
-            run.outcome = "Interrupted by the latest request. The last action may be incomplete."
-            previousRun = run
             // The end of this run is not news to anyone.
             currentRun = nil
         }
         let goal = VoicePrompt.goal(
             request: delegation.request,
             conversation: transcript.conversation(maxLength: Self.maxConversationLength),
-            previousRun: previousRun
+            previousWork: work
         )
+        work?.goal = goal
         do {
-            try agentService.startRun(goal: goal, title: delegation.request)
+            try agentService.startRun(
+                goal: goal,
+                title: delegation.request,
+                continuing: delegation.isAnswer ? work : nil
+            )
             currentRun?.delegationID = delegation.id
         } catch {
             agentService.stopRun()
@@ -433,44 +454,41 @@ final class VoiceCallService: VoiceCallServiceProtocol {
     // MARK: - Runs
 
     private func handle(_ update: AgentRunUpdate) {
-        if case .started(let title) = update {
-            currentRun = VoiceRun(request: title)
-            lastProgressTime = nil
-            return
-        }
-        guard currentRun != nil else {
-            return
-        }
         switch update {
-        case .started:
-            break
-        case .text(let text):
-            currentRun?.lastText = text
+        case .started(let title):
+            currentRun = CurrentRun(request: title)
+            lastProgressTime = nil
+        case .text(let text), .action(let text):
             reportProgress(text)
-        case .action(let action):
-            currentRun?.actions.append(action)
-            reportProgress(action)
-        case .actionFailed(let message):
-            if let index = currentRun?.actions.indices.last {
-                currentRun?.actions[index] += " (failed: \(message))"
-            }
-        case .finished(let success, let summary):
-            let result = summary.flatMap { $0.isEmpty ? nil : $0 } ?? currentRun?.lastText
-            finishRun(outcome: result ?? (success ? "Done." : "Not done."))
-        case .failed(let message):
-            finishRun(outcome: "The request failed. \(message)")
+        case .actionFailed:
+            break
+        case .asked(let question):
+            finishRun(outcome: Self.describe(question))
+        case .answered(let question, let text):
+            lastActivityTime = .now
+            think("The user already answered this on the screen. Do not ask again. \(Self.describe(question)) Answer: \(text)")
+        case .dismissed:
+            think("The question needs no answer anymore. Do not ask it again.")
+        case .finished, .failed:
+            finishRun(outcome: agentService.previousWork?.outcome)
         case .stopped:
-            finishRun(outcome: "The user stopped this in the app.", isSpoken: false)
+            finishRun(outcome: agentService.previousWork?.outcome, isSpoken: false)
         }
     }
 
-    private func finishRun(outcome: String, isSpoken: Bool = true) {
-        guard var run = currentRun else {
+    private static func describe(_ question: PendingQuestion) -> String {
+        var text = "Question for the user: \(question.text)"
+        if !question.choices.isEmpty {
+            text += " Choices: \(question.choices.joined(separator: " / "))."
+        }
+        return text
+    }
+
+    private func finishRun(outcome: String?, isSpoken: Bool = true) {
+        guard let run = currentRun, let outcome else {
             return
         }
-        run.outcome = outcome
         currentRun = nil
-        previousRun = run
         lastActivityTime = .now
         if isSpoken {
             say(outcome, for: run.delegationID)
@@ -480,11 +498,14 @@ final class VoiceCallService: VoiceCallServiceProtocol {
     }
 
     private func reportProgress(_ text: String) {
+        guard let currentRun else {
+            return
+        }
         if let lastProgressTime, lastProgressTime.duration(to: .now) < Self.progressInterval {
             return
         }
         lastProgressTime = .now
-        think("Progress, not a result: \(text)", for: currentRun?.delegationID)
+        think("Progress, not a result: \(text)", for: currentRun.delegationID)
     }
 
     // MARK: - Updates

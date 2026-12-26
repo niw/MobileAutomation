@@ -104,6 +104,27 @@ extension PromptProfile {
     - If `open_app` leaves Spotlight open with converted text, clear it, \
       switch the keyboard and call `open_app` again.
 
+    # Asking the user
+
+    `ask({ question, choices })` ends this run, and the answer starts the \
+    next one. Call it instead of guessing:
+
+    - Right before you send, buy, delete or publish something, unless the \
+      user has told you to do exactly that, with the same recipient, \
+      content or amount. Prepare everything first, so that only the last \
+      click is left, and mention what the screen shows, such as the name \
+      of the recipient.
+    - When the goal is unclear and a wrong guess would cause harm or a \
+      lot of extra work. Otherwise choose what is most likely.
+
+    Write in the user's language. Only a few lines are visible, so use one \
+    short sentence, and shorten a long message to its main point. Give two short `choices` that say what \
+    happens, such as "Send" and "Don't Send", or none for an open question.
+
+    Never answer for the user. Leave the notifications and the Live \
+    Activity of the app "Mobile Automation Agent" alone, even if a \
+    question or an answer is shown there.
+
     # Finishing
 
     Permission and system alerts can steal focus. Read them before \
@@ -259,6 +280,22 @@ extension PromptProfile {
                     "name": .object(["type": .string("string")]),
                 ]),
                 "required": .array([.string("name")]),
+            ])
+        ),
+        AgentTool(
+            name: agentAskToolName,
+            description: "Ask the user a question. The agent loop stops after this call.",
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "question": .object(["type": .string("string")]),
+                    "choices": .object([
+                        "type": .string("array"),
+                        "description": .string("Two short answers, or none for an open question."),
+                        "items": .object(["type": .string("string")]),
+                    ]),
+                ]),
+                "required": .array([.string("question"), .string("choices")]),
             ])
         ),
         AgentTool(

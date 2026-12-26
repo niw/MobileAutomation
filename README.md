@@ -209,6 +209,20 @@ With Anthropic or OpenAI, screenshots of the entire screen are sent to the
 provider during a run. To start faster, the app also sends the system prompt
 and tool definitions before you tap **Run**, which costs a small amount.
 
+### Questions
+
+The agent asks before it sends, buys, deletes or publishes something that you
+have not told it exactly, when a goal is unclear, and when it reaches **Max
+Steps**. It then stops, and your answer starts it again. You can answer:
+
+- On the main screen, with a button or your own text.
+- In the notification. Touch and hold it to see the buttons.
+- In the Live Activity. In the Dynamic Island, touch and hold it.
+- By voice during a call.
+
+This depends on the model, so it is no guarantee. Watch the agent when a mistake
+would be expensive.
+
 ### Voice call
 
 You can talk with the agent while it works, also while other apps are open.

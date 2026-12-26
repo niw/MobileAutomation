@@ -46,6 +46,12 @@ let package = Package(
             ]
         ),
         .testTarget(
+            name: "AgentSupportTests",
+            dependencies: [
+                "AgentSupport",
+            ]
+        ),
+        .testTarget(
             name: "VoiceSupportTests",
             dependencies: [
                 "VoiceSupport",

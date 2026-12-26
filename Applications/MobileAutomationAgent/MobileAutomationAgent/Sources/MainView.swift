@@ -227,6 +227,8 @@ struct MainView: View {
                     .buttonStyle(.bordered)
                 }
             }
+        case .waiting(let question):
+            QuestionRow(question: question)
         case .finished(let success, let summary):
             Label {
                 Text(summary?.isEmpty == false ? summary! : (success ? "Completed" : "Stopped"))

@@ -51,6 +51,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
             voiceCallService.hangUp()
         }
         AppDependencyManager.shared.add(dependency: voiceCallControl)
+        let questionControl = QuestionControl { [agentService] id, choice in
+            agentService.answer(.choice(choice), to: id)
+        }
+        AppDependencyManager.shared.add(dependency: questionControl)
     }
 
     func application(
@@ -58,6 +62,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        Task {
+            await NotificationManager.removeAllQuestions()
+        }
         return true
     }
 
@@ -73,6 +80,26 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound, .list]
+        // The main screen shows the question itself.
+        if NotificationManager.isQuestion(notification) {
+            return [.sound, .list]
+        }
+        return [.banner, .sound, .list]
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping @Sendable () -> Void
+    ) {
+        let answer = NotificationManager.answer(of: response)
+        // NOTE: The `async` variant of this method calls the completion handler
+        // on another thread, which UIKit does not allow.
+        Task { @MainActor in
+            if let answer, !agentService.answer(answer.answer, to: answer.id) {
+                await NotificationManager.notifyQuestionExpired()
+            }
+            completionHandler()
+        }
     }
 }

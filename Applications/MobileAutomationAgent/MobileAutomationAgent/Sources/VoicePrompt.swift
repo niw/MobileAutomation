@@ -26,14 +26,17 @@ enum VoicePrompt {
     - The user wants anything done on the device.
     - The user asks about something on the screen or in an app.
     - The user corrects, adds to or continues an earlier request.
+    - The user answers a question of the backend, also when the answer is no.
     - The user wants the current work to stop.
 
     Do not delegate when:
     - The user greets you or makes small talk.
     - The latest progress or result already answers the question.
     - You cannot tell what they want without a brief clarification.
-    - The request sends, buys, deletes or publishes something, and the user \
-    has not confirmed it yet. Ask first, and delegate once they confirm.
+
+    Do not ask for a confirmation yourself. The backend sees the screen, and \
+    asks before it sends, buys, deletes or publishes something. When it has a \
+    question, ask the user and wait for the answer. Never answer for the user.
 
     Delegate right away, before you say anything longer than a few words. \
     Do not guess the result while waiting, and never say that something is \
@@ -43,7 +46,7 @@ enum VoicePrompt {
     static let missedRequest = "The request could not be heard. Ask the user to repeat it."
 
     /// The goal of a run started by voice.
-    static func goal(request: String, conversation: String, previousRun: VoiceRun?) -> String {
+    static func goal(request: String, conversation: String, previousWork: AgentWork?) -> String {
         var sections = [
             """
             The user talks to you through a voice assistant. Carry out the \
@@ -56,32 +59,22 @@ enum VoicePrompt {
             the screenshot for their effect.
             - If the request is to stop or cancel, do nothing more and call \
             `done`.
-            - If the request is unclear, or would send, buy, delete or \
-            publish something that the user has not confirmed in the \
-            conversation, call `done({ success: false })` with a question as \
-            the summary.
+            - If the request is unclear, call `ask`.
+            - Speech is easy to mishear. Before you send, buy, delete or \
+            publish something, always call `ask`, unless the user has \
+            already agreed to that same question.
             - If the screenshot already answers a question, call `done` \
             right away.
-            - The summary of `done` is spoken to the user. Write one or two \
-            short sentences in the user's language, with the answer itself.
+            - The summary of `done` and the question of `ask` are spoken to \
+            the user. Write one or two short sentences in the user's language, \
+            with the answer itself.
             """,
         ]
-        if let previousRun {
-            sections.append(describe(previousRun))
+        if let previousWork {
+            sections.append("# Previous work\n\nRequest: \(previousWork.request)\n\n\(previousWork.details)")
         }
         sections.append("# Conversation\n\n\(conversation)")
         sections.append("# Latest request\n\n\(request)")
         return sections.joined(separator: "\n\n")
-    }
-
-    private static func describe(_ run: VoiceRun) -> String {
-        var text = "# Previous work\n\nRequest: \(run.request)"
-        if !run.actions.isEmpty {
-            text += "\n\nActions already sent:\n\(run.actionList)"
-        }
-        if let outcome = run.outcome {
-            text += "\n\nOutcome: \(outcome)"
-        }
-        return text
     }
 }

@@ -17,9 +17,9 @@ import FoundationModels
 /// — it builds the session once, calls `respond` once, and surfaces tool
 /// events from inside the tool closures.
 ///
-/// The `done` tool is signalled by throwing a sentinel error inside the
-/// tool's `call(arguments:)`, which interrupts `respond` and is caught
-/// here to emit a `.finished` event.
+/// The `done` and `ask` tools, and the step limit, are signalled by throwing a
+/// sentinel error inside the tool's `call(arguments:)`, which interrupts
+/// `respond` and is caught here to emit the last event.
 public struct LanguageModelAgentRunner: AgentRunner {
     public var system: String
     public var tools: [AgentTool]
@@ -110,24 +110,15 @@ public struct LanguageModelAgentRunner: AgentRunner {
             continuation.yield(
                 .finished(reason: .endTurn, summary: nil, success: nil)
             )
-        } catch let signal as LanguageModelDoneSignal {
-            continuation.yield(
-                .finished(reason: .endTurn, summary: signal.summary, success: signal.success)
-            )
         } catch {
             // `LanguageModelSession.ToolCallError` wraps the error thrown
             // from `Tool.call`; unwrap to surface our sentinel.
-            if let signal = Self.extractDoneSignal(from: error) {
-                continuation.yield(
-                    .finished(reason: .endTurn, summary: signal.summary, success: signal.success)
-                )
-                return
+            let underlyingError = (error as? LanguageModelSession.ToolCallError)?.underlyingError ?? error
+            if let signal = underlyingError as? LanguageModelEndSignal {
+                continuation.yield(signal.event)
+            } else {
+                continuation.yield(.error("LLM call failed: \(error)"))
             }
-            if let stepLimit = Self.extractStepLimit(from: error) {
-                continuation.yield(.error(stepLimit))
-                return
-            }
-            continuation.yield(.error("LLM call failed: \(error)"))
         }
     }
 
@@ -143,28 +134,6 @@ public struct LanguageModelAgentRunner: AgentRunner {
             "unavailable"
         }
     }
-
-    private static func extractDoneSignal(from error: any Error) -> LanguageModelDoneSignal? {
-        if let signal = error as? LanguageModelDoneSignal {
-            return signal
-        }
-        if let toolError = error as? LanguageModelSession.ToolCallError {
-            return toolError.underlyingError as? LanguageModelDoneSignal
-        }
-        return nil
-    }
-
-    private static func extractStepLimit(from error: any Error) -> String? {
-        if let limit = error as? LanguageModelStepLimitError {
-            return "step limit reached (\(limit.maxSteps))"
-        }
-        if let toolError = error as? LanguageModelSession.ToolCallError,
-           let limit = toolError.underlyingError as? LanguageModelStepLimitError
-        {
-            return "step limit reached (\(limit.maxSteps))"
-        }
-        return nil
-    }
 }
 
 public struct LanguageModelAgentOptions: Sendable, Hashable {
@@ -175,18 +144,13 @@ public struct LanguageModelAgentOptions: Sendable, Hashable {
     }
 }
 
-/// Thrown from inside `DynamicAgentTool.call` when the model invokes `done`,
-/// so that `session.respond(to:)` short-circuits instead of letting the
-/// model keep going.
-struct LanguageModelDoneSignal: Error {
-    let summary: String
-    let success: Bool
-}
-
-/// Thrown from inside `DynamicAgentTool.call` when the per-run tool-call
-/// budget is exhausted.
-struct LanguageModelStepLimitError: Error {
-    let maxSteps: Int
+/// Thrown from inside `DynamicAgentTool.call` when the model invokes `done` or
+/// `ask`, or when the per-run tool-call budget is exhausted, so that
+/// `session.respond(to:)` short-circuits instead of letting the model keep
+/// going.
+struct LanguageModelEndSignal: Error {
+    /// The last event of the run.
+    var event: AgentEvent
 }
 
 /// Shared per-run state. Tracks tool-call count for the soft `maxSteps`
@@ -248,7 +212,7 @@ struct DynamicAgentTool: Tool {
 
     func call(arguments: GeneratedContent) async throws -> String {
         guard let step = await state.bumpStep() else {
-            throw LanguageModelStepLimitError(maxSteps: state.maxSteps)
+            throw LanguageModelEndSignal(event: .stepLimitReached(state.maxSteps))
         }
         let useId = "fm_\(step)"
 
@@ -261,7 +225,21 @@ struct DynamicAgentTool: Tool {
             continuation.yield(
                 .toolResult(toolUseId: useId, name: name, output: .ok("acknowledged"))
             )
-            throw LanguageModelDoneSignal(summary: summary, success: success)
+            throw LanguageModelEndSignal(
+                event: .finished(reason: .endTurn, summary: summary, success: success)
+            )
+        }
+
+        if name == agentAskToolName {
+            guard let question = AgentQuestion(input: json) else {
+                let output = ToolOutput.error(AgentQuestion.invalidMessage)
+                continuation.yield(.toolResult(toolUseId: useId, name: name, output: output))
+                return output.content
+            }
+            continuation.yield(
+                .toolResult(toolUseId: useId, name: name, output: .ok("acknowledged"))
+            )
+            throw LanguageModelEndSignal(event: .question(question))
         }
 
         let output = await dispatcher.dispatch(name: name, input: json)

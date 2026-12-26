@@ -53,6 +53,10 @@ public enum AgentEvent: Sendable {
     case toolResult(toolUseId: String, name: String, output: ToolOutput)
     case observation(ToolOutput)
     case finished(reason: AgentStopReason, summary: String?, success: Bool?)
+    /// The run ended, and needs an answer to go on in another one.
+    case question(AgentQuestion)
+    /// The run ended after this number of steps without reaching the goal.
+    case stepLimitReached(Int)
     case error(String)
 }
 
@@ -86,7 +90,7 @@ public protocol AgentRunner: Sendable {
 ///   2. Stream a response, and dispatch each tool call as soon as it is
 ///      complete, while the rest of the response is still arriving.
 ///   3. Send the results with one observation of the outcome, and repeat until
-///      the assistant ends the turn without tools, calls `done`, or
+///      the assistant ends the turn without tools, calls `done` or `ask`, or
 ///      `maxSteps` is exhausted.
 public struct RemoteAgentRunner: AgentRunner {
     public var client: any AgentClient
@@ -140,12 +144,18 @@ public struct RemoteAgentRunner: AgentRunner {
 
     private static let invalidDoneMessage = "Not executed, because the arguments are invalid."
 
+    /// How the model ended the run.
+    private enum Ending {
+        case done(summary: String, success: Bool)
+        case question(AgentQuestion)
+    }
+
     /// What happened to the tool calls of one response.
     private struct Turn {
         var toolResults: [AgentContent] = []
         var executedCalls: [String] = []
         var hasFailed = false
-        var doneInfo: (summary: String, success: Bool)?
+        var ending: Ending?
     }
 
     private func runLoop(
@@ -205,19 +215,18 @@ public struct RemoteAgentRunner: AgentRunner {
             }
             interruptions = 0
 
-            if let doneInfo = turn.doneInfo {
+            if let ending = turn.ending {
                 if !turn.executedCalls.isEmpty {
                     // The model finished without seeing the outcome of these
                     // calls, so show it to the user.
                     await continuation.yield(.observation(dispatcher.observe()))
                 }
-                continuation.yield(
-                    .finished(
-                        reason: .endTurn,
-                        summary: doneInfo.summary,
-                        success: doneInfo.success
-                    )
-                )
+                switch ending {
+                case .done(let summary, let success):
+                    continuation.yield(.finished(reason: .endTurn, summary: summary, success: success))
+                case .question(let question):
+                    continuation.yield(.question(question))
+                }
                 return
             }
 
@@ -261,11 +270,11 @@ public struct RemoteAgentRunner: AgentRunner {
             )
         }
 
-        continuation.yield(.error("step limit reached (\(maxSteps))"))
+        continuation.yield(.stepLimitReached(maxSteps))
     }
 
-    /// Returns `nil` as soon as the model calls `done`, without waiting for the
-    /// rest of the response.
+    /// Returns `nil` as soon as the model calls `done` or `ask`, without waiting
+    /// for the rest of the response.
     private func receiveResponse(
         to messages: [AgentMessage],
         turn: inout Turn,
@@ -297,7 +306,7 @@ public struct RemoteAgentRunner: AgentRunner {
                         image: output.image
                     )
                 )
-                if turn.doneInfo != nil {
+                if turn.ending != nil {
                     return nil
                 }
             case .content:
@@ -325,10 +334,18 @@ public struct RemoteAgentRunner: AgentRunner {
                 turn.hasFailed = true
                 return .error(Self.invalidDoneMessage)
             }
-            turn.doneInfo = (
-                input["summary"]?.stringValue ?? "",
-                input["success"]?.boolValue ?? true
+            turn.ending = .done(
+                summary: input["summary"]?.stringValue ?? "",
+                success: input["success"]?.boolValue ?? true
             )
+            return .ok("acknowledged")
+        }
+        if name == agentAskToolName {
+            guard let question = AgentQuestion(input: input) else {
+                turn.hasFailed = true
+                return .error(AgentQuestion.invalidMessage)
+            }
+            turn.ending = .question(question)
             return .ok("acknowledged")
         }
         let output = await dispatcher.dispatch(name: name, input: input)

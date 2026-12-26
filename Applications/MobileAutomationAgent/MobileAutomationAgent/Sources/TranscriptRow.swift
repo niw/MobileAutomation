@@ -45,6 +45,14 @@ struct TranscriptRow: View {
                 body: content,
                 image: image
             )
+        case .question(_, let text, let choices):
+            row(
+                label: "Question",
+                color: .orange,
+                body: choices.isEmpty ? text : "\(text)\n\(choices.joined(separator: " / "))"
+            )
+        case .answer(_, let text):
+            row(label: "Answer", color: .blue, body: text)
         case .finished(_, let summary, let success, let stopReason):
             let label = success == true ? "Done" : (success == false ? "Failed" : "Stop")
             let color: Color = success == true ? .green : (success == false ? .red : .orange)

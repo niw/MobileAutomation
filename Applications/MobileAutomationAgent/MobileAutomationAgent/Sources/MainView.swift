@@ -138,7 +138,7 @@ struct MainView: View {
     // MARK: - Sections
 
     private var deviceSection: some View {
-        Section("Device") {
+        Section {
             switch service.connectionState {
             case .disconnected:
                 HStack {
@@ -192,6 +192,11 @@ struct MainView: View {
                     }
                 }
             }
+            AssistiveTouchRow()
+        } header: {
+            Text("Device")
+        } footer: {
+            Text("Hint: In the AssistiveTouch settings, also turn on Show Onscreen Keyboard. It lets the agent use the onscreen keyboard while the controller is connected as a hardware keyboard.")
         }
     }
 

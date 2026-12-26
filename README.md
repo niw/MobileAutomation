@@ -136,7 +136,8 @@ device you are controlling:
 
 - **AssistiveTouch** — required for mouse usage on iPhone. Enable it under
   **Settings → Accessibility → Touch → AssistiveTouch** so the HID mouse
-  drives an on-screen pointer.
+  drives an on-screen pointer. Also turn on **Show Onscreen Keyboard** there to
+  use the onscreen keyboard while the Pico controller is connected.
 
 Enable VoiceOver and/or AssistiveTouch depending on which roles you intend
 to use.
@@ -191,11 +192,15 @@ it on the device that is connected to the Pico controller.
 
 1. Enable **AssistiveTouch** on the iPhone under **Settings → Accessibility
    → Touch → AssistiveTouch** so the agent's mouse actions drive an
-   on-screen pointer.
+   on-screen pointer. Also turn on **Show Onscreen Keyboard** there, so that the
+   agent can use the onscreen keyboard. The app has a button that opens these
+   settings.
 2. Open **Settings** and provide an API key for your chosen model provider
    (Anthropic or OpenAI), or select the on-device Foundation Model. The
    Foundation Model does not receive screenshots.
-3. Connect to the Pico controller from the **Device** section.
+3. Connect to the Pico controller from the **Device** section. Tap **Test**
+   there to check that the pointer works. It clicks the button once with the
+   controller.
 4. Tap **Start** in the **Screen** section and allow sharing the entire
    screen so the agent can see it.
 5. Enter a goal (e.g. "Open Settings and toggle Wi-Fi.") and tap **Run**.

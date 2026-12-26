@@ -85,6 +85,9 @@ protocol AgentServiceProtocol: AnyObject, Observable {
     func prepareRun()
     func startRun()
     func stopRun()
+    /// Clicks while no run is in progress. `position` is from 0 to 1 on each
+    /// axis of the screen.
+    func click(at position: CGPoint) async throws
 }
 
 extension AgentServiceProtocol {
@@ -164,6 +167,10 @@ final class AnyAgentService: AgentServiceProtocol {
 
     func stopRun() {
         service.stopRun()
+    }
+
+    func click(at position: CGPoint) async throws {
+        try await service.click(at: position)
     }
 }
 
@@ -472,6 +479,27 @@ final class AgentService: AgentServiceProtocol {
         }
     }
 
+    func click(at position: CGPoint) async throws {
+        await closingTask?.value
+        try Task.checkCancellation()
+        guard case .connected = connectionState, let client else {
+            throw AgentRunError(errorDescription: "Not connected.")
+        }
+        guard !isRunning else {
+            throw AgentRunError(errorDescription: "The agent is running.")
+        }
+        let maxValue = Double(absoluteMouseLogicalMax)
+        try client.moveAbsoluteMouse(
+            x: Int((position.x * maxValue).rounded()),
+            y: Int((position.y * maxValue).rounded())
+        )
+        try await Task.sleep(for: AgentToolDispatcher.pointerMoveDelay)
+        try client.absoluteMouseButton(.left, pressed: true)
+        // Always releases, so that a cancelled click leaves no button down.
+        try? await Task.sleep(for: AgentToolDispatcher.keyHoldDelay)
+        try client.absoluteMouseButton(.left, pressed: false)
+    }
+
     private func handle(event: AgentEvent) {
         switch event {
         case .assistantText(let text):
@@ -609,6 +637,9 @@ final class PreviewAgentService: AgentServiceProtocol {
     }
 
     func stopRun() {
+    }
+
+    func click(at position: CGPoint) async throws {
     }
 
     static var sampleTranscript: [TurnEntry] {

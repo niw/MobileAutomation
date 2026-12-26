@@ -30,9 +30,9 @@ final actor AgentToolDispatcher: ToolDispatcher {
         var description: String
     }
 
-    private static let keyHoldDelay: Duration = .milliseconds(30)
+    static let keyHoldDelay: Duration = .milliseconds(30)
     /// Lets iOS move the pointer onto the target before the button goes down.
-    private static let pointerMoveDelay: Duration = .milliseconds(50)
+    static let pointerMoveDelay: Duration = .milliseconds(50)
     private static let jpegQuality = 0.8
 
     private let client: Client

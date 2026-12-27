@@ -28,7 +28,7 @@ struct AdvancedSettingsSection: View {
         } header: {
             Text("Advanced")
         } footer: {
-            Text("Max Steps is the limit for each goal, and for each request in a voice call.")
+            Text("Max Steps is how long the agent works before it asks whether to continue.")
         }
     }
 

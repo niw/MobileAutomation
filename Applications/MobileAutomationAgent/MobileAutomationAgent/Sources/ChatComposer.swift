@@ -9,6 +9,7 @@ import Foundation
 import SwiftUI
 
 struct ChatComposer: View {
+    var isFocused: FocusState<Bool>.Binding
     var onSend: () -> Void
 
     @Environment(AnyAgentService.self)
@@ -20,15 +21,12 @@ struct ChatComposer: View {
     @State
     private var draft: String = ""
 
-    @FocusState
-    private var isFocused: Bool
-
     var body: some View {
         GlassEffectContainer {
             HStack(alignment: .bottom, spacing: 8) {
                 TextField(requests.pending == nil ? "Message" : "Answer", text: $draft, axis: .vertical)
                     .lineLimit(1 ... 6)
-                    .focused($isFocused)
+                    .focused(isFocused)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                     .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 22))
@@ -40,7 +38,7 @@ struct ChatComposer: View {
             }
         }
         .padding(.horizontal)
-        .padding(.bottom, 8)
+        .padding(.vertical, 8)
         .onChange(of: draft) {
             if !isDraftEmpty, service.missingKeyProvider == nil, !service.isRunning {
                 service.prepareRun()
@@ -74,16 +72,20 @@ struct ChatComposer: View {
         }
         draft = ""
         // The agent types into whatever has the focus.
-        isFocused = false
+        isFocused.wrappedValue = false
         onSend()
     }
 }
 
 #Preview {
+    @Previewable
+    @FocusState
+    var isFocused: Bool
+
     VStack {
-        ChatComposer {
+        ChatComposer(isFocused: $isFocused) {
         }
-        ChatComposer {
+        ChatComposer(isFocused: $isFocused) {
         }
         .environment(PreviewAgentService(isRunning: true).eraseToAnyAgentService())
     }

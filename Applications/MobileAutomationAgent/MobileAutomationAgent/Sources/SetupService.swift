@@ -19,7 +19,8 @@ final class SetupService: UserRequestPresenter {
         case notWorking
     }
 
-    struct Card {
+    struct Card: Identifiable {
+        var id: UUID = .init()
         var items: [SetupItem]
         /// Whether the card goes away as soon as all items are ready.
         var closesAutomatically: Bool

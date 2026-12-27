@@ -32,7 +32,7 @@ Structure
 
 - `Applications/MobileAutomationAgent`
 
-  An iOS app that drives a connected device autonomously toward a goal,
+  An iOS app to chat with an agent that drives a connected device,
   using ScreenCaptureKit for vision and an LLM (Anthropic, OpenAI,
   or the on-device Foundation Model) to decide actions.
 
@@ -191,35 +191,56 @@ discovers the board over CoreMIDI and gives you manual control:
 
 ### MobileAutomationAgent
 
-The Agent app drives the device autonomously toward a goal you describe. Run
-it on the device that is connected to the Pico controller.
+The Agent app is a chat with an agent that drives the device. Run it on the device
+that is connected to the Pico controller.
 
-1. Enable **AssistiveTouch** on the iPhone under **Settings → Accessibility
-   → Touch → AssistiveTouch** so the agent's mouse actions drive an
-   on-screen pointer. Also turn on **Show Onscreen Keyboard** there, so that the
-   agent can use the onscreen keyboard. **Open Settings** under
-   **AssistiveTouch** opens these settings.
-2. Open **Settings** and provide an API key for your chosen model provider
-   (Anthropic or OpenAI), or select the on-device Foundation Model. The
-   Foundation Model does not receive screenshots.
-3. Tap **Connect** next to **Controller**. Then tap **Test** to check that the
-   pointer works. It clicks the button once with the controller.
-4. Tap **Start** next to **Screen Capture** and allow sharing the entire screen
-   so the agent can see it.
-5. Enter a goal (e.g. "Open Settings and toggle Wi-Fi.") and tap **Run**.
-6. Follow progress in the transcript; tap **Stop** to end the run.
+At launch, a **Set Up** card in the chat shows what is missing. To see all of it again,
+use **Show Setup in Chat** in **Settings**:
+
+1. **API Key** — opens **Settings**. Provide a key for your chosen model provider
+   (Anthropic or OpenAI), or select the on-device Foundation Model. The Foundation
+   Model does not receive screenshots.
+2. **Controller** — connects by itself when the Pico controller is plugged in,
+   unless you have tapped **Disconnect**.
+3. **Screen Capture** — tap **Start** and allow sharing the entire screen so the
+   agent can see it. iOS asks for this every time.
+4. **AssistiveTouch** — turn on **AssistiveTouch** and **Show Onscreen Keyboard**
+   under **Settings → Accessibility → Touch → AssistiveTouch**, so that the agent
+   can use an on-screen pointer and the onscreen keyboard. **Open Settings** opens
+   these settings. Then tap **Test** to check that the pointer works. It clicks the
+   button once with the controller.
+
+Then write what you want, such as "Open Settings and toggle Wi-Fi.":
+
+- The agent knows the conversation, so the next message can be "Turn it on again".
+- A pill shows what the agent does. Tap it for the transcript with the screenshots.
+- You can send more messages while the agent works. It takes them into account after
+  the current action, and goes on. The stop button ends the work.
+- If something is missing during the work, the agent shows a card for it, and goes on
+  when it is ready.
 
 With Anthropic or OpenAI, screenshots of the entire screen are sent to the
-provider during a run. To start faster, the app also sends the system prompt
-and tool definitions before you tap **Run**, which costs a small amount.
+provider during the work. To start faster, the app also sends the system prompt
+and tool definitions while you write, which costs a small amount.
+
+### Chat history
+
+There is one chat, which never ends. The agent gets the recent messages, a summary
+of the older ones, and can search the whole chat. Writing the summary needs an
+additional request to the provider from time to time.
+
+The chat is saved on the device without the screenshots. It is not in backups, so it
+does not move to a new iPhone. Touch and hold a message to delete it together with
+the rest of its turn, or use **Delete Chat History** in **Settings**. The agent then
+forgets it as well.
 
 ### Questions
 
 The agent asks before it sends, buys, deletes or publishes something that you
-have not told it exactly, when a goal is unclear, and when it reaches **Max
+have not told it exactly, when a message is unclear, and when it reaches **Max
 Steps**. It then stops, and your answer starts it again. You can answer:
 
-- On the main screen, with a button or your own text.
+- On the card in the chat, or with a message.
 - In the notification. Touch and hold it to see the buttons.
 - In the Live Activity. In the Dynamic Island, touch and hold it.
 - By voice during a call.
@@ -240,19 +261,18 @@ speaks. The model provider selected in **Settings** still controls the device.
 1. In **Settings**, select OpenAI as the provider and store an API key. Voice
    calls need it with any provider, so you can select another one afterwards.
    Then turn on **Voice Call**.
-2. Connect the controller and start the screen capture.
-3. Tap the phone button next to **Run**, and say what you want.
+2. Tap the phone button, and say what you want.
 
-A new request, a correction or "stop" interrupts the current run. Hanging up
-does not. The call ends by itself after 3 minutes without speech or a run.
+A new spoken request, a correction or "stop" interrupts the current work. Hanging up
+does not. The call ends by itself after 3 minutes without speech or work.
 
 During a call, the microphone audio is sent to OpenAI. A call costs $0.05 per
 minute, also while nobody speaks, and the model that controls the device is
 billed separately.
 
-During a call, the main screen shows the call in place of the goal, and **Stop**
-is next to **Running…**. A Live Activity shows the duration, the request and what
-the agent does, and has a button to hang up.
+What you and the agent say appears in the chat, and you can also type during a call.
+A Live Activity shows the duration, the request and what the agent does, and has a
+button to hang up.
 
 ### Speed
 

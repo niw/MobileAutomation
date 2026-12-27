@@ -12,11 +12,13 @@ typealias ScreenCapture = @Sendable () async -> ScreenBitmap?
 
 typealias ScreenSettle = @Sendable (ContinuousClock.Instant) async -> Void
 
-/// What a run uses of the device it controls. The controller and the screen
+/// What a run uses of the app, and of the device it controls. The controller and the screen
 /// capture may be missing, and may come and go during a run.
 struct AgentDevice: Sendable {
     var controller: @MainActor @Sendable () -> Client?
     var isCapturing: @MainActor @Sendable () -> Bool
     var captureScreen: ScreenCapture
     var settleScreen: ScreenSettle
+    /// Returns the parts of the chat with these keywords.
+    var searchChat: @MainActor @Sendable ([String]) async -> String
 }

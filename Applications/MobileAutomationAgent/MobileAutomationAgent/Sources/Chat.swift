@@ -14,25 +14,193 @@ import VoiceSupport
 @MainActor
 @Observable
 final class Chat {
+    private static let saveDelay: Duration = .seconds(1)
+    /// How many items to read at once at least.
+    private static let pageSize = 40
+
+    /// The latest days. The store may have older ones.
     private(set) var days: [ChatDay]
 
-    /// The screenshots of the transcripts, by the ID of the entry.
+    /// The saved days that are not in `days`, oldest first.
+    private(set) var olderDayIDs: [ChatDay.ID] = []
+
+    /// The screenshots of the transcripts, by the ID of the entry. They are not
+    /// saved, because they show everything on the screen and are large.
     private(set) var images: [TurnEntry.ID: UIImage] = [:]
 
-    init(days: [ChatDay] = []) {
+    private(set) var memory = ChatMemory()
+
+    /// Changes when a message was deleted, which makes a summary in progress
+    /// outdated.
+    @ObservationIgnored
+    private(set) var generation: Int = 0
+
+    /// `nil` for a chat that is not saved.
+    @ObservationIgnored
+    private let store: ChatStore?
+
+    /// Whether `days` has the latest saved messages.
+    private(set) var isLoaded: Bool
+
+    @ObservationIgnored
+    private var isLoadingOlderDays: Bool = false
+
+    @ObservationIgnored
+    private var unsavedDayIDs: Set<ChatDay.ID> = []
+
+    @ObservationIgnored
+    private var saveTask: Task<Void, Never>?
+
+    /// Keeps the operations of the store in order.
+    @ObservationIgnored
+    private var storeTask: Task<Void, Never>?
+
+    init(days: [ChatDay] = [], store: ChatStore? = nil) {
         self.days = days
+        self.store = store
+        isLoaded = store == nil
     }
 
     var isEmpty: Bool {
-        days.allSatisfy(\.items.isEmpty)
+        days.allSatisfy(\.items.isEmpty) && olderDayIDs.isEmpty
+    }
+
+    // MARK: - Loading
+
+    /// Reads the latest days. Messages may already be added before this returns.
+    func load() async {
+        guard let store, !isLoaded else {
+            return
+        }
+        let memory = await store.memory ?? ChatMemory()
+        var ids = await store.dayIDs
+        var loadedDays: [ChatDay] = []
+        while let id = ids.last {
+            let hasUncoveredMessages = memory.summarizedUntil.map { id >= ChatDay.id(for: $0) } ?? false
+            guard loadedDays.map(\.items.count).reduce(0, +) < Self.pageSize || hasUncoveredMessages else {
+                break
+            }
+            ids.removeLast()
+            if let day = await store.day(id) {
+                loadedDays.insert(Self.restored(day), at: 0)
+            }
+        }
+        self.memory = memory
+        olderDayIDs = ids
+        for day in days {
+            if let index = loadedDays.firstIndex(where: { $0.id == day.id }) {
+                loadedDays[index].items += day.items
+                loadedDays[index].turns += day.turns
+            } else {
+                loadedDays.append(day)
+            }
+        }
+        days = loadedDays
+        isLoaded = true
+        if !unsavedDayIDs.isEmpty {
+            scheduleSave()
+        }
+    }
+
+    func loadOlderDays() {
+        guard let store, isLoaded, !isLoadingOlderDays, !olderDayIDs.isEmpty else {
+            return
+        }
+        isLoadingOlderDays = true
+        Task {
+            defer {
+                isLoadingOlderDays = false
+            }
+            let generation = generation
+            var ids = olderDayIDs
+            var loadedDays: [ChatDay] = []
+            while let id = ids.last, loadedDays.map(\.items.count).reduce(0, +) < Self.pageSize {
+                ids.removeLast()
+                if let day = await store.day(id) {
+                    loadedDays.insert(Self.restored(day), at: 0)
+                }
+            }
+            guard generation == self.generation else {
+                return
+            }
+            olderDayIDs = ids
+            days.insert(contentsOf: loadedDays, at: 0)
+        }
+    }
+
+    /// Nothing goes on after the app has ended.
+    private static func restored(_ day: ChatDay) -> ChatDay {
+        var day = day
+        for index in day.items.indices {
+            day.items[index].isPending = false
+        }
+        for index in day.turns.indices where day.turns[index].state == .running {
+            day.turns[index].state = .stopped
+            day.turns[index].outcome = "The app ended during this work. The last action may be incomplete."
+        }
+        return day
+    }
+
+    // MARK: - Saving
+
+    private func change(_ day: Int, _ change: (inout ChatDay) -> Void) {
+        change(&days[day])
+        unsavedDayIDs.insert(days[day].id)
+        scheduleSave()
+    }
+
+    private func scheduleSave() {
+        guard store != nil, saveTask == nil else {
+            return
+        }
+        saveTask = Task {
+            try? await Task.sleep(for: Self.saveDelay)
+            saveTask = nil
+            saveNow()
+        }
+    }
+
+    private func saveNow() {
+        // The saved part of the day would be lost otherwise.
+        guard isLoaded else {
+            return
+        }
+        let unsavedDays = days.filter { unsavedDayIDs.contains($0.id) }
+        unsavedDayIDs = []
+        guard !unsavedDays.isEmpty else {
+            return
+        }
+        enqueue { store in
+            for day in unsavedDays {
+                await store.save(day)
+            }
+        }
+    }
+
+    /// Returns when everything is saved.
+    func flush() async {
+        saveNow()
+        await storeTask?.value
+    }
+
+    private func enqueue(_ operation: @escaping @Sendable (ChatStore) async -> Void) {
+        guard let store else {
+            return
+        }
+        let previousTask = storeTask
+        storeTask = Task {
+            await previousTask?.value
+            await operation(store)
+        }
     }
 
     // MARK: - Items
 
     @discardableResult
     func append(_ item: ChatItem) -> ChatItem.ID {
-        let index = indexOfToday()
-        days[index].items.append(item)
+        change(indexOfToday()) { day in
+            day.items.append(item)
+        }
         return item.id
     }
 
@@ -44,7 +212,9 @@ final class Chat {
         case .assistant: .reply(text)
         }
         if let id, let (day, index) = indexOfItem(id) {
-            days[day].items[index].content = content
+            change(day) { day in
+                day.items[index].content = content
+            }
             return id
         }
         // What the user says may become the request of the next turn.
@@ -56,16 +226,20 @@ final class Chat {
         guard let (day, index) = indexOfItem(id) else {
             return
         }
-        days[day].items[index].isPending = false
-        if let turnID {
-            days[day].items[index].turnID = turnID
+        change(day) { day in
+            day.items[index].isPending = false
+            if let turnID {
+                day.items[index].turnID = turnID
+            }
         }
     }
 
     func markMessagesAsDelivered(to turnID: ChatTurn.ID) {
-        for day in days.indices {
-            for index in days[day].items.indices where days[day].items[index].turnID == turnID {
-                days[day].items[index].isPending = false
+        for day in days.indices where days[day].items.contains(where: { $0.turnID == turnID && $0.isPending }) {
+            change(day) { day in
+                for index in day.items.indices where day.items[index].turnID == turnID {
+                    day.items[index].isPending = false
+                }
             }
         }
     }
@@ -93,21 +267,97 @@ final class Chat {
         return days.count - 1
     }
 
-    /// The newest messages, which together are not longer than `maxLength`.
+    // MARK: - Memory
+
+    /// The summary, and the newest messages after it, which together are not
+    /// longer than `maxLength`.
     func conversation(maxLength: Int, without ids: [ChatItem.ID] = []) -> ChatPrompt.Conversation {
-        var messages: [ChatItem] = []
+        var conversation = ChatPrompt.Conversation(summary: memory.summary)
         var length = 0
         for item in days.reversed().lazy.flatMap({ $0.items.reversed() }) {
+            guard !memory.covers(item) else {
+                return conversation
+            }
             guard !ids.contains(item.id), let line = ChatPrompt.line(for: item) else {
                 continue
             }
             length += line.count
             guard length <= maxLength else {
-                return ChatPrompt.Conversation(messages: messages, isTruncated: true)
+                conversation.isTruncated = true
+                return conversation
             }
-            messages.insert(item, at: 0)
+            conversation.messages.insert(item, at: 0)
         }
-        return ChatPrompt.Conversation(messages: messages)
+        conversation.isTruncated = memory.summarizedUntil == nil && !olderDayIDs.isEmpty
+        return conversation
+    }
+
+    /// All messages that the summary does not cover, oldest first.
+    func messagesWithoutSummary() async -> [ChatItem] {
+        await flush()
+        return await store?.messages(notCoveredBy: memory) ?? []
+    }
+
+    /// Returns `false` if a message was deleted since `generation`.
+    func updateMemory(_ memory: ChatMemory, generation: Int) -> Bool {
+        guard generation == self.generation else {
+            return false
+        }
+        self.memory = memory
+        enqueue { store in
+            await store.save(memory)
+        }
+        return true
+    }
+
+    /// Returns the parts of the chat with `keywords`, for the model.
+    func search(for keywords: [String]) async -> String {
+        await flush()
+        let turnID = lastTurn?.state == .running ? lastTurn?.id : nil
+        return await store?.search(for: keywords, without: turnID) ?? ""
+    }
+
+    // MARK: - Deleting
+
+    /// Deletes the item, and everything else of its turn.
+    func delete(_ item: ChatItem) {
+        func isDeleted(_ other: ChatItem) -> Bool {
+            other.id == item.id || (item.turnID != nil && other.turnID == item.turnID)
+        }
+        generation += 1
+        var isSummarized = false
+        for index in days.indices where days[index].items.contains(where: isDeleted) {
+            isSummarized = isSummarized || days[index].items.contains { isDeleted($0) && memory.covers($0) }
+            change(index) { day in
+                day.items.removeAll(where: isDeleted)
+            }
+        }
+        for index in days.indices where days[index].turns.contains(where: { $0.id == item.turnID }) {
+            for entry in days[index].turns.filter({ $0.id == item.turnID }).flatMap(\.entries) {
+                images[entry.id] = nil
+            }
+            change(index) { day in
+                day.turns.removeAll { $0.id == item.turnID }
+            }
+        }
+        saveNow()
+        days.removeAll(where: \.items.isEmpty)
+        if isSummarized {
+            // The summary may tell what the user wants to be gone.
+            _ = updateMemory(ChatMemory(), generation: generation)
+        }
+    }
+
+    func deleteAll() {
+        generation += 1
+        days = []
+        olderDayIDs = []
+        images = [:]
+        memory = ChatMemory()
+        unsavedDayIDs = []
+        enqueue { store in
+            await store.deleteAll()
+        }
     }
 
     // MARK: - Turns
@@ -137,15 +387,18 @@ final class Chat {
     }
 
     func append(_ turn: ChatTurn) {
-        let index = indexOfToday()
-        days[index].turns.append(turn)
-        days[index].items.append(ChatItem(turnID: turn.id, content: .turn))
+        change(indexOfToday()) { day in
+            day.turns.append(turn)
+            day.items.append(ChatItem(turnID: turn.id, content: .turn))
+        }
     }
 
     func updateTurn(_ id: ChatTurn.ID, _ update: (inout ChatTurn) -> Void) {
-        for day in days.indices.reversed() {
-            if let index = days[day].turns.lastIndex(where: { $0.id == id }) {
-                update(&days[day].turns[index])
+        for index in days.indices.reversed() {
+            if let turn = days[index].turns.lastIndex(where: { $0.id == id }) {
+                change(index) { day in
+                    update(&day.turns[turn])
+                }
                 return
             }
         }
@@ -153,13 +406,11 @@ final class Chat {
 
     /// Keeps the pill of a turn in progress below the newest message.
     func moveTurnToEnd(_ id: ChatTurn.ID) {
-        for day in days.indices {
-            if let index = days[day].items.lastIndex(where: { $0.isTurn(id) }) {
-                let item = days[day].items.remove(at: index)
-                append(item)
-                return
-            }
+        guard let turn = turn(id) else {
+            return
         }
+        removeTurn(id)
+        append(turn)
     }
 
     func append(_ content: TurnEntry.Content, image: UIImage? = nil, to id: ChatTurn.ID) {
@@ -173,11 +424,21 @@ final class Chat {
     /// Removes a turn that did nothing before another one replaced it. Its
     /// messages stay.
     func discardTurn(_ id: ChatTurn.ID) {
-        for day in days.indices {
-            days[day].turns.removeAll { $0.id == id }
-            days[day].items.removeAll { $0.isTurn(id) }
-            for index in days[day].items.indices where days[day].items[index].turnID == id {
-                days[day].items[index].turnID = nil
+        removeTurn(id)
+        for index in days.indices where days[index].items.contains(where: { $0.turnID == id }) {
+            change(index) { day in
+                for item in day.items.indices where day.items[item].turnID == id {
+                    day.items[item].turnID = nil
+                }
+            }
+        }
+    }
+
+    private func removeTurn(_ id: ChatTurn.ID) {
+        for index in days.indices where days[index].turns.contains(where: { $0.id == id }) {
+            change(index) { day in
+                day.turns.removeAll { $0.id == id }
+                day.items.removeAll { $0.isTurn(id) }
             }
         }
     }
@@ -187,13 +448,15 @@ final class Chat {
         guard let day = days.indices.last else {
             return
         }
-        for index in days[day].items.indices.reversed() {
-            let item = days[day].items[index]
-            if case .turn = item.content, item.turnID != id {
-                return
-            }
-            if case .user = item.content, item.turnID == nil {
-                days[day].items[index].turnID = id
+        change(day) { day in
+            for index in day.items.indices.reversed() {
+                let item = day.items[index]
+                if case .turn = item.content, item.turnID != id {
+                    return
+                }
+                if case .user = item.content, item.turnID == nil {
+                    day.items[index].turnID = id
+                }
             }
         }
     }

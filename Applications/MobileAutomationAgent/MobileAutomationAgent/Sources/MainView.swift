@@ -31,9 +31,12 @@ struct MainView: View {
     @State
     private var isSettingsPresented: Bool = false
 
+    @FocusState
+    private var isComposerFocused: Bool
+
     var body: some View {
         NavigationStack(path: $path) {
-            ChatView()
+            ChatView(isComposerFocused: $isComposerFocused)
                 .environment(\.openAgentSettings, OpenAgentSettingsAction(isPresented: $isSettingsPresented))
                 .navigationTitle("Agent")
                 .navigationSubtitle(callStatus ?? Text(verbatim: ""))
@@ -80,6 +83,13 @@ struct MainView: View {
             }
         } message: {
             Text(errorMessage ?? "")
+        }
+        // The keyboard would return together with the chat, and cover the composer.
+        .onChange(of: path) {
+            isComposerFocused = false
+        }
+        .onChange(of: isSettingsPresented) {
+            isComposerFocused = false
         }
         .onChange(of: scenePhase) {
             // The user may change AssistiveTouch while this app is not visible.

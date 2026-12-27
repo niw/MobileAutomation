@@ -33,6 +33,9 @@ protocol AgentServiceProtocol: AnyObject, Observable {
     func send(_ text: String) -> Bool
     /// Also withdraws a pending request.
     func stopRun()
+    /// Deletes one message with its turn.
+    func delete(_ item: ChatItem)
+    func deleteChat()
     /// Clicks while no run is in progress. `position` is from 0 to 1 on each
     /// axis of the screen.
     func click(at position: CGPoint) async throws
@@ -99,6 +102,14 @@ final class AnyAgentService: AgentServiceProtocol {
 
     func stopRun() {
         service.stopRun()
+    }
+
+    func delete(_ item: ChatItem) {
+        service.delete(item)
+    }
+
+    func deleteChat() {
+        service.deleteChat()
     }
 
     func click(at position: CGPoint) async throws {

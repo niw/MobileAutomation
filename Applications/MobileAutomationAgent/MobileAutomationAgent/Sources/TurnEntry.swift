@@ -29,7 +29,7 @@ struct TurnEntry: Identifiable, Codable {
         guard case .toolUse(_, let name, _) = content else {
             return false
         }
-        return ![agentDoneToolName, agentAskToolName, agentSetupToolName].contains(name)
+        return ![agentDoneToolName, agentAskToolName, agentSetupToolName, agentSearchToolName].contains(name)
     }
 
     /// What the agent is doing, in a few words. `nil` if this does not tell.
@@ -58,6 +58,8 @@ struct TurnEntry: Identifiable, Codable {
             "Typing…"
         case "keyboard_tap_key", "keyboard_send_shortcut", "keyboard_toggle_software_keyboard":
             "Pressing a key…"
+        case agentSearchToolName:
+            "Searching the chat…"
         case "screen_capture":
             "Looking at the screen…"
         default:

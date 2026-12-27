@@ -100,6 +100,9 @@ final actor AgentToolDispatcher: ToolDispatcher {
             return .error("invalid arguments")
         }
         await updateController()
+        if name == agentSearchToolName {
+            return await searchChat(input)
+        }
         if name == agentSetupToolName {
             return await showSetup(input)
         }
@@ -108,6 +111,14 @@ final actor AgentToolDispatcher: ToolDispatcher {
         } catch {
             return .error("\(error)")
         }
+    }
+
+    private func searchChat(_ input: JSONValue) async -> ToolOutput {
+        let keywords = (input["keywords"]?.arrayValue ?? []).compactMap(\.stringValue)
+        guard !keywords.isEmpty else {
+            return .error("Not searched, because `keywords` is missing.")
+        }
+        return await .ok(device.searchChat(keywords))
     }
 
     /// Only checks the call. The request appears after the run has ended.

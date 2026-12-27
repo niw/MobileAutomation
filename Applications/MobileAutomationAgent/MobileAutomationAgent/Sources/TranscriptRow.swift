@@ -31,11 +31,11 @@ struct TranscriptRow: View {
                 color: isError ? .red : .green,
                 body: "\(name): \(content)"
             )
-        case .observation(let content, let isError, _):
+        case .observation(let content, let isError, let hasImage):
             row(
                 label: "Screen",
                 color: isError ? .red : .teal,
-                body: content
+                body: hasImage && image == nil ? "\(content) (screenshot not saved)" : content
             )
         case .question(let text, let choices):
             row(

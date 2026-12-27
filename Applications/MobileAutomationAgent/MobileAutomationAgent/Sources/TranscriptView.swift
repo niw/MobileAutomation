@@ -16,13 +16,23 @@ struct TranscriptView: View {
     private var chat
 
     var body: some View {
-        List {
-            ForEach(chat.turn(turnID)?.entries ?? []) { entry in
-                TranscriptRow(entry: entry, image: chat.images[entry.id])
+        let entries = chat.turn(turnID)?.entries ?? []
+        ScrollViewReader { proxy in
+            List {
+                ForEach(entries) { entry in
+                    TranscriptRow(entry: entry, image: chat.images[entry.id])
+                }
+            }
+            .listStyle(.plain)
+            .onChange(of: entries.last?.id, initial: true) { _, id in
+                guard isRunning, let id else {
+                    return
+                }
+                withAnimation {
+                    proxy.scrollTo(id, anchor: .bottom)
+                }
             }
         }
-        .listStyle(.plain)
-        .defaultScrollAnchor(isRunning ? .bottom : .top)
         .navigationTitle("Transcript")
         .navigationBarTitleDisplayMode(.inline)
     }

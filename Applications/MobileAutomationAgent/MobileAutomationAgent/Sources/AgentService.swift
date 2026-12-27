@@ -94,6 +94,9 @@ final class AgentService: AgentServiceProtocol {
     private var queuedItemIDs: [ChatItem.ID] = []
 
     @ObservationIgnored
+    private var summaryTask: Task<Void, Never>?
+
+    @ObservationIgnored
     private var setupChangeTask: Task<Void, Never>?
 
     @ObservationIgnored
@@ -261,15 +264,18 @@ final class AgentService: AgentServiceProtocol {
         return RemoteModel(provider: provider, apiKey: apiKey, options: options)
     }
 
-    private static func runner(for model: RemoteModel) -> RemoteAgentRunner {
-        let client: any AgentClient = if model.provider == .openai {
+    private static func client(for model: RemoteModel) -> any AgentClient {
+        if model.provider == .openai {
             OpenAIClient(apiKey: model.apiKey)
         } else {
             AnthropicClient(apiKey: model.apiKey)
         }
+    }
+
+    private static func runner(for model: RemoteModel) -> RemoteAgentRunner {
         let profile = Configuration.promptProfile
         return RemoteAgentRunner(
-            client: client,
+            client: client(for: model),
             system: profile.systemPrompt,
             tools: profile.tools,
             options: model.options,
@@ -452,6 +458,9 @@ final class AgentService: AgentServiceProtocol {
             },
             settleScreen: { [screenCapture] start in
                 await screenCapture.settle(since: start)
+            },
+            searchChat: { [chat] keywords in
+                await chat.search(for: keywords)
             }
         )
     }
@@ -725,5 +734,80 @@ final class AgentService: AgentServiceProtocol {
             liveActivity.stop()
         }
         startQueuedTurn()
+        updateSummary()
+    }
+
+    // MARK: - Chat
+
+    func delete(_ item: ChatItem) {
+        chat.delete(item)
+        updateSummary()
+    }
+
+    func deleteChat() {
+        stopRun()
+        // This also stops a run that has already answered.
+        stopRun(outcome: "")
+        chat.deleteAll()
+    }
+
+    /// Folds the older half of the messages into the summary if there are too
+    /// many of them.
+    private func updateSummary() {
+        guard summaryTask == nil, let summarizer = makeSummarizer() else {
+            return
+        }
+        summaryTask = Task {
+            // The user may delete a message meanwhile.
+            while await !updateSummary(with: summarizer) {
+            }
+            summaryTask = nil
+        }
+    }
+
+    /// Returns `false` if the messages have changed, and this has to start over.
+    private func updateSummary(with summarizer: ChatSummarizer) async -> Bool {
+        let maxLength = Configuration.conversationLength
+        let generation = chat.generation
+        let messages = await chat.messagesWithoutSummary()
+        let lengths = messages.map { ChatPrompt.line(for: $0)?.count ?? 0 }
+        guard lengths.reduce(0, +) > maxLength else {
+            return true
+        }
+        var recentCount = 0
+        var recentLength = 0
+        for length in lengths.reversed() {
+            recentLength += length
+            guard recentLength <= maxLength / 2 else {
+                break
+            }
+            recentCount += 1
+        }
+        for chunk in summarizer.chunks(of: messages.dropLast(recentCount)) {
+            var memory = chat.memory
+            // The next turn tries again after a failure.
+            guard let summary = try? await summarizer.summary(of: chunk, after: memory.summary) else {
+                return true
+            }
+            memory.summary = summary
+            memory.summarizedUntil = chunk.last?.date
+            guard chat.updateMemory(memory, generation: generation) else {
+                return false
+            }
+        }
+        return true
+    }
+
+    private func makeSummarizer() -> ChatSummarizer? {
+        let provider = Configuration.provider
+        guard provider != .foundationModel else {
+            return .onDevice
+        }
+        guard let model = remoteModel(for: provider) else {
+            return nil
+        }
+        var options = model.options
+        options.isFast = false
+        return ChatSummarizer(client: Self.client(for: model), options: options)
     }
 }

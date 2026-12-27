@@ -12,6 +12,8 @@ import Foundation
 /// Ends a run like `agentAskToolName`, but only this app knows it.
 let agentSetupToolName = "show_setup"
 
+let agentSearchToolName = "search_chat"
+
 extension PromptProfile {
     static let detailedSystemPrompt = """
     You are an iOS automation agent. You drive a real iOS device via a \
@@ -303,6 +305,20 @@ extension PromptProfile {
                     "name": .object(["type": .string("string")]),
                 ]),
                 "required": .array([.string("name")]),
+            ])
+        ),
+        AgentTool(
+            name: agentSearchToolName,
+            description: "Search the whole earlier chat with the user and the work done for it. Use a few short keywords in the languages that the user may have used.",
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "keywords": .object([
+                        "type": .string("array"),
+                        "items": .object(["type": .string("string")]),
+                    ]),
+                ]),
+                "required": .array([.string("keywords")]),
             ])
         ),
         AgentTool(

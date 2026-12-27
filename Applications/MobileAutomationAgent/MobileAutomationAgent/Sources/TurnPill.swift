@@ -33,8 +33,12 @@ struct TurnPill: View {
     }
 
     private var title: Text {
-        guard let endDate = turn.endDate else {
+        if turn.state == .running {
             return Text(turn.activity ?? "Thinking…")
+        }
+        // The app may have ended before the turn.
+        guard let endDate = turn.endDate else {
+            return Text("^[\(turn.actionCount) action](inflect: true)")
         }
         let duration = Duration.seconds(max(0, endDate.timeIntervalSince(turn.startDate)))
         return Text("^[\(turn.actionCount) action](inflect: true) · \(duration.formatted(.time(pattern: .minuteSecond)))")

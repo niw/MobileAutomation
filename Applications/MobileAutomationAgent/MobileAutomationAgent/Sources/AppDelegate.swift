@@ -26,7 +26,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         let liveActivity = LiveActivityManager()
         let userRequestCenter = UserRequestCenter()
         self.userRequestCenter = userRequestCenter
-        let chat = Chat()
+        let chat = Chat(store: ChatStore())
         self.chat = chat
         let agentService = AgentService(
             chat: chat,
@@ -69,6 +69,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        Task {
+            await chat.load()
+        }
         agentService.startConnectingAutomatically()
         setupService.start()
         Task {
@@ -79,6 +82,16 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
 
     func applicationDidEnterBackground(_ application: UIApplication) {
         backgroundAudioManager.isInBackground = true
+        saveChat()
+    }
+
+    private func saveChat() {
+        let application = UIApplication.shared
+        let identifier = application.beginBackgroundTask()
+        Task {
+            await chat.flush()
+            application.endBackgroundTask(identifier)
+        }
     }
 
     func applicationWillEnterForeground(_ application: UIApplication) {

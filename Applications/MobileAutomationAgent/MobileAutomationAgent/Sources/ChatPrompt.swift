@@ -25,7 +25,9 @@ struct ChatPrompt {
     var previousTurns: [ChatTurn]
 
     struct Conversation {
-        var messages: [ChatItem]
+        /// What came before `messages`.
+        var summary: String = ""
+        var messages: [ChatItem] = []
         /// Whether `messages` starts later than the chat.
         var isTruncated: Bool = false
     }
@@ -33,10 +35,13 @@ struct ChatPrompt {
     var goal: String {
         var sections = [isSpoken ? Self.spokenInstructions : Self.typedInstructions]
         sections.append("# Now\n\nTime: \(Self.format(date))\n\(setup)")
+        if !conversation.summary.isEmpty {
+            sections.append("# Summary of the older conversation\n\n\(conversation.summary)")
+        }
         if !conversation.messages.isEmpty {
             var lines = conversation.messages.compactMap(Self.line)
             if conversation.isTruncated {
-                lines.insert("(Older messages are left out.)", at: 0)
+                lines.insert("(Older messages are left out. Use `search_chat` to find them.)", at: 0)
             }
             sections.append("# Conversation\n\n\(lines.joined(separator: "\n"))")
         }
@@ -101,6 +106,8 @@ struct ChatPrompt {
     - Earlier conversation and work only explain what the latest message refers \
     to. It may be about something else, especially after a long time. Never \
     repeat actions that were already sent. Check the screenshot for their effect.
+    - If it refers to something that is not here, call `search_chat` first. \
+    Never guess.
     - If the message is to stop or cancel, do nothing more and call `done`.
     - If the message needs nothing on the device, answer it in plain text without \
     any tool. If the screenshot already answers it, call `done` right away.

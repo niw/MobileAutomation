@@ -47,6 +47,12 @@ final class PreviewAgentService: AgentServiceProtocol {
     func stopRun() {
     }
 
+    func delete(_ item: ChatItem) {
+    }
+
+    func deleteChat() {
+    }
+
     func click(at position: CGPoint) async throws {
     }
 }

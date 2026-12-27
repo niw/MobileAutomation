@@ -24,6 +24,7 @@ struct SettingsView: View {
             VoiceSettingsSection(hasApiKey: hasOpenAIKey)
             SetupSettingsSection()
             AdvancedSettingsSection()
+            ChatSettingsSection()
         }
         .onAppear {
             // The key field is shown only for OpenAI, but voice calls need the

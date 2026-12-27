@@ -219,6 +219,9 @@ Then write what you want, such as "Open Settings and toggle Wi-Fi.":
 - If something is missing during the work, the agent shows a card for it, and goes on
   when it is ready.
 
+The agent types English and Japanese. If iOS has a Japanese keyboard, add an English
+one too. The agent selects the right one by itself, which needs the current firmware.
+
 With Anthropic or OpenAI, screenshots of the entire screen are sent to the
 provider during the work. To start faster, the app also sends the system prompt
 and tool definitions while you write, which costs a small amount.

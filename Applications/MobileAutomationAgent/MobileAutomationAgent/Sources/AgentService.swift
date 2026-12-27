@@ -453,6 +453,11 @@ final class AgentService: AgentServiceProtocol {
             isCapturing: { [screenCapture] in
                 screenCapture.state == .capturing
             },
+            hasJapaneseKeyboard: {
+                UITextInputMode.activeInputModes.contains { inputMode in
+                    inputMode.primaryLanguage?.hasPrefix("ja") == true
+                }
+            },
             captureScreen: { [screenCapture] in
                 await screenCapture.capture(scale: Self.captureScale)
             },

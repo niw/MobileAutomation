@@ -26,6 +26,19 @@ final actor AgentToolDispatcher: ToolDispatcher {
         case keys
     }
 
+    private enum TypingLanguage: String {
+        case english = "en"
+        case japanese = "ja"
+
+        /// The keys 英数 and かな of a Japanese keyboard.
+        var keyUsage: UInt8 {
+            switch self {
+            case .english: 0x91
+            case .japanese: 0x90
+            }
+        }
+    }
+
     private struct InputError: Error, CustomStringConvertible {
         var description: String
     }
@@ -33,6 +46,11 @@ final actor AgentToolDispatcher: ToolDispatcher {
     static let keyHoldDelay: Duration = .milliseconds(30)
     /// Lets iOS move the pointer onto the target before the button goes down.
     static let pointerMoveDelay: Duration = .milliseconds(50)
+
+    /// Slower than the board allows, because an input method that converts the
+    /// text, such as Japanese, may not keep up.
+    static let typingDelay: Duration = .milliseconds(40)
+    private static let languageDelay: Duration = .milliseconds(100)
     private static let jpegQuality = 0.8
 
     private static let missingControllerMessage = "Not executed, because the controller is not connected. Call `show_setup`."
@@ -247,9 +265,13 @@ final actor AgentToolDispatcher: ToolDispatcher {
             guard let text = input["text"]?.stringValue else {
                 throw InputError(description: "missing `text`")
             }
-            try Self.validate(text)
+            guard let language = (input["language"]?.stringValue).flatMap(TypingLanguage.init) else {
+                throw InputError(description: "missing or unknown `language`")
+            }
+            let keys = try await keys(for: text, in: language)
             try await prepareKeys()
-            try await type(text)
+            try await select(language)
+            try await type(keys)
             return "typed \(text.count) chars"
 
         case "keyboard_toggle_software_keyboard":
@@ -280,6 +302,7 @@ final actor AgentToolDispatcher: ToolDispatcher {
             try await prepareKeys()
             try await send(.spotlight)
             await settle()
+            try await select(.english)
             try await type(name)
             await settle()
             try await tapKey(usage: Self.returnUsage, modifiers: [])
@@ -392,9 +415,36 @@ final actor AgentToolDispatcher: ToolDispatcher {
         try await tapKey(usage: usage, modifiers: modifiers)
     }
 
+    private func keys(for text: String, in language: TypingLanguage) async throws -> String {
+        guard language == .japanese else {
+            try Self.validate(text)
+            return text
+        }
+        guard await device.hasJapaneseKeyboard() else {
+            throw InputError(description: "Nothing typed. The user has no Japanese keyboard in the settings of iOS.")
+        }
+        do {
+            return try Romaji.romaji(for: text)
+        } catch let error as Romaji.UnsupportedCharactersError {
+            throw InputError(
+                description: "Nothing typed. Write Japanese in kana only, and Latin text in a separate call. Not supported: \(error.characters)"
+            )
+        }
+    }
+
+    /// Selects the keyboard, no matter which one is active. iOS does not tell
+    /// which one it is while another app is in front.
+    private func select(_ language: TypingLanguage) async throws {
+        guard await device.hasJapaneseKeyboard() else {
+            return
+        }
+        try await tapKey(usage: language.keyUsage, modifiers: [])
+        try await Task.sleep(for: Self.languageDelay)
+    }
+
     private func type(_ text: String) async throws {
         ledBlinker.advance()
-        try await connectedController().type(text)
+        try await connectedController().type(text, perKeyDelay: Self.typingDelay)
         didSend(.keys)
     }
 

@@ -65,8 +65,7 @@ extension PromptProfile {
     Prefer it to looking for an icon.
 
     `keyboard_type_text` sends keys to whatever is focused, so click the \
-    text field first unless it is focused. It types letters, digits, \
-    spaces, tabs, newlines and `, . - /`. A newline presses Return. \
+    text field first unless it is focused. A newline presses Return. \
     `keyboard_send_shortcut` covers `home`, `app_switcher`, `spotlight`, \
     `select_all`, `paste` and others. `keyboard_tap_key` sends any other \
     key, such as Escape (usage 41) or Delete (usage 42).
@@ -82,31 +81,25 @@ extension PromptProfile {
 
     # Keyboard language
 
-    **The active keyboard is not always English.** It also decides what \
-    `keyboard_type_text` and `open_app` produce. Signs of another \
-    keyboard are the keys and the space bar label of the software \
-    keyboard, typed letters that turn into other characters, and \
-    underlined text or a row of candidates. Until you know the keyboard, \
-    type without a newline and look at the screenshot.
+    `keyboard_type_text` and `open_app` select the keyboard by themselves, \
+    no matter which one is active. Never switch it for them, and do not \
+    look for the active one first. `language` is what the text is for:
 
-    Control-Space, `keyboard_tap_key({ usage: 44, modifiers: ["ctrl"] })`, \
-    switches to the next keyboard. You can also click the globe key of \
-    the software keyboard. Check which one is active before you type, \
-    and switch again if needed.
+    - `en` for Latin text, such as English, names, URLs and codes.
+    - `ja` for Japanese. Write it in kana, such as `らんたん`, never in \
+      kanji or romaji. Use a separate call for each part with Latin letters.
 
-    With a Japanese keyboard:
+    With `ja`, the text is underlined and not entered yet. A space converts \
+    it and moves to the next candidate, or click a candidate. The first \
+    newline only confirms it, and the second one submits the field.
 
-    - To type Latin text, delete anything that was converted, switch to \
-      an English keyboard and type again.
-    - To type Japanese, send romaji, such as `toukyou` for とうきょう. The \
-      underlined text is not entered yet. Space converts it and moves to \
-      the next candidate, or click a candidate. Return only confirms it. \
-      A second Return submits the field. Convert long text in short \
-      phrases.
-    - On the 12-key kana software keyboard, repeated clicks on one key \
-      cycle through its characters (あ, い, う). Prefer romaji keys.
-    - If `open_app` leaves Spotlight open with converted text, clear it, \
-      switch the keyboard and call `open_app` again.
+    - Where kana is good enough, such as in a search, add both newlines to \
+      the text.
+    - Otherwise type one phrase, add a space, and check the kanji in the \
+      screenshot. Confirm it with a newline, and then type the next phrase.
+
+    Confirm or delete underlined text before you type with `en`. Tapping a \
+    key with `keyboard_tap_key` does not select a keyboard.
 
     # Asking the user
 
@@ -265,13 +258,17 @@ extension PromptProfile {
         ),
         AgentTool(
             name: "keyboard_type_text",
-            description: "Type into the focused text field. Supports letters, digits, spaces, tabs, newlines and `, . - /`. The active keyboard language can convert them. With any other character, nothing is typed.",
+            description: "Type into the focused text field. `en` supports letters, digits, spaces, tabs, newlines and `, . - /`. `ja` supports kana, digits, spaces, newlines and `ー、。`. With any other character, nothing is typed.",
             inputSchema: .object([
                 "type": .string("object"),
                 "properties": .object([
                     "text": .object(["type": .string("string")]),
+                    "language": .object([
+                        "type": .string("string"),
+                        "enum": .array([.string("en"), .string("ja")]),
+                    ]),
                 ]),
-                "required": .array([.string("text")]),
+                "required": .array([.string("text"), .string("language")]),
             ])
         ),
         AgentTool(

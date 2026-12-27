@@ -123,7 +123,7 @@ enum NotificationManager {
         center.removeDeliveredNotifications(withIdentifiers: identifiers)
     }
 
-    static func isRequest(_ notification: UNNotification) -> Bool {
+    private static func isRequest(_ notification: UNNotification) -> Bool {
         notification.request.content.categoryIdentifier.hasPrefix(requestCategoryPrefix)
     }
 

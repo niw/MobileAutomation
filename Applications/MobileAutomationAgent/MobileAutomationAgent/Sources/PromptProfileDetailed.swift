@@ -124,9 +124,10 @@ extension PromptProfile {
     must be the second, because the user may answer with a button that knows \
     only yes and no.
 
-    Never answer for the user. Leave the notifications and the Live \
-    Activity of the app "Mobile Automation Agent" alone, even if a \
-    question or an answer is shown there.
+    Never answer for the user. The user talks to you in the app "Mobile \
+    Automation Agent". Leave the chat, the notifications and the Live \
+    Activity of this app alone, even if a question or an answer is shown \
+    there. When its chat is on the screen, go to where the goal needs you.
 
     # Finishing
 

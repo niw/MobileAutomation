@@ -12,192 +12,24 @@ import Observation
 import UIKit
 import VoiceSupport
 
-enum ConnectionState {
-    case disconnected
-    case connected(deviceName: String)
-    case failed(message: String)
-}
-
-enum AgentRunState {
-    case idle
-    case running
-    /// The last run ended with this request. The response starts another one.
-    case waiting(UserRequest)
-    case finished(success: Bool, summary: String?)
-    case failed(message: String)
-}
-
 /// What happens in a run, for a voice call.
 enum AgentRunUpdate {
-    case started(title: String)
+    case started(request: String)
     case text(String)
     case action(String)
-    case actionFailed(String)
     case asked(UserRequest)
     /// The user answered in the app, a notification, the Live Activity or with
     /// the board.
     case answered(request: UserRequest, text: String)
     /// The request needs no response anymore.
     case dismissed
-    case finished(success: Bool, summary: String?)
-    case failed(message: String)
-    case stopped
+    case finished(outcome: String)
+    case failed(outcome: String)
+    case stopped(outcome: String)
 }
 
 struct AgentRunError: LocalizedError {
     var errorDescription: String?
-}
-
-enum TurnEntry: Identifiable {
-    case speech(id: UInt64, speaker: LiveSpeaker, text: String)
-    case userGoal(id: UInt64, text: String)
-    case assistantText(id: UInt64, text: String)
-    case toolUse(id: UInt64, useId: String, name: String, input: JSONValue)
-    case toolResult(id: UInt64, useId: String, name: String, content: String, isError: Bool)
-    case observation(id: UInt64, content: String, isError: Bool, image: UIImage?)
-    case question(id: UInt64, text: String, choices: [String])
-    case answer(id: UInt64, text: String)
-    case finished(id: UInt64, summary: String?, success: Bool?, stopReason: String)
-    case error(id: UInt64, message: String)
-
-    var id: UInt64 {
-        switch self {
-        case .speech(let id, _, _),
-             .userGoal(let id, _),
-             .assistantText(let id, _),
-             .toolUse(let id, _, _, _),
-             .toolResult(let id, _, _, _, _),
-             .observation(let id, _, _, _),
-             .question(let id, _, _),
-             .answer(let id, _),
-             .finished(let id, _, _, _),
-             .error(let id, _):
-            id
-        }
-    }
-}
-
-@MainActor
-protocol AgentServiceProtocol: AnyObject, Observable {
-    var connectionState: ConnectionState { get }
-    var transcript: [TurnEntry] { get }
-    var runState: AgentRunState { get }
-    var goal: String { get set }
-    /// The selected provider, if it needs an API key that is not stored.
-    var missingKeyProvider: AgentProvider? { get }
-    var lastError: String? { get set }
-
-    /// Call this when the settings may have changed.
-    func updateAvailability()
-    func connect()
-    func disconnect()
-    func clearTranscript()
-    /// Shortens the start of a run that is likely to follow soon.
-    func prepareRun()
-    func startRun()
-    /// Also withdraws a pending request.
-    func stopRun()
-    /// Clicks while no run is in progress. `position` is from 0 to 1 on each
-    /// axis of the screen.
-    func click(at position: CGPoint) async throws
-}
-
-extension AgentServiceProtocol {
-    var isConnected: Bool {
-        if case .connected = connectionState {
-            return true
-        }
-        return false
-    }
-
-    var isRunning: Bool {
-        if case .running = runState {
-            return true
-        }
-        return false
-    }
-}
-
-@MainActor
-@Observable
-final class AnyAgentService: AgentServiceProtocol {
-    private let service: any AgentServiceProtocol
-
-    init(_ service: some AgentServiceProtocol) {
-        self.service = service
-    }
-
-    var connectionState: ConnectionState {
-        service.connectionState
-    }
-
-    var transcript: [TurnEntry] {
-        service.transcript
-    }
-
-    var runState: AgentRunState {
-        service.runState
-    }
-
-    var goal: String {
-        get {
-            service.goal
-        }
-        set {
-            service.goal = newValue
-        }
-    }
-
-    var lastError: String? {
-        get {
-            service.lastError
-        }
-        set {
-            service.lastError = newValue
-        }
-    }
-
-    var missingKeyProvider: AgentProvider? {
-        service.missingKeyProvider
-    }
-
-    func updateAvailability() {
-        service.updateAvailability()
-    }
-
-    func connect() {
-        service.connect()
-    }
-
-    func disconnect() {
-        service.disconnect()
-    }
-
-    func clearTranscript() {
-        service.clearTranscript()
-    }
-
-    func prepareRun() {
-        service.prepareRun()
-    }
-
-    func startRun() {
-        service.startRun()
-    }
-
-    func stopRun() {
-        service.stopRun()
-    }
-
-    func click(at position: CGPoint) async throws {
-        try await service.click(at: position)
-    }
-}
-
-extension AgentServiceProtocol {
-    func eraseToAnyAgentService() -> AnyAgentService {
-        AnyAgentService(self)
-    }
 }
 
 @MainActor
@@ -226,28 +58,17 @@ final class AgentService: AgentServiceProtocol {
     private struct ActiveRun {
         var id: UInt64
         var task: Task<Void, Never>
+        var turnID: ChatTurn.ID
         var dispatcher: AgentToolDispatcher
         var ledBlinker: LEDBlinker
+        /// Set when the model has called `done`.
         var doneInput: JSONValue?
     }
 
-    var connectionState: ConnectionState = .disconnected
-    var transcript: [TurnEntry] = []
-    var runState: AgentRunState = .idle
+    private(set) var connectionState: ConnectionState = .disconnected
+    private(set) var isRunning: Bool = false
     private(set) var missingKeyProvider: AgentProvider?
     var lastError: String?
-
-    private var _goal: String = Configuration.lastGoal
-
-    var goal: String {
-        get {
-            _goal
-        }
-        set {
-            _goal = newValue
-            Configuration.lastGoal = newValue
-        }
-    }
 
     @ObservationIgnored
     private let screenCapture: ScreenCaptureService
@@ -292,16 +113,8 @@ final class AgentService: AgentServiceProtocol {
         }
     }
 
-    /// What the current run belongs to.
     @ObservationIgnored
-    private var currentWork: AgentWork?
-
-    /// What the last run belonged to.
-    @ObservationIgnored
-    private(set) var previousWork: AgentWork?
-
-    @ObservationIgnored
-    private var entryCounter: UInt64 = 0
+    private let chat: Chat
 
     @ObservationIgnored
     private let requests: UserRequestCenter
@@ -316,10 +129,12 @@ final class AgentService: AgentServiceProtocol {
     private let liveActivity: LiveActivityManager
 
     init(
+        chat: Chat,
         screenCapture: ScreenCaptureService,
         requests: UserRequestCenter,
         liveActivity: LiveActivityManager
     ) {
+        self.chat = chat
         self.screenCapture = screenCapture
         self.requests = requests
         self.liveActivity = liveActivity
@@ -398,32 +213,7 @@ final class AgentService: AgentServiceProtocol {
         }
     }
 
-    // MARK: -
-
-    func clearTranscript() {
-        transcript.removeAll()
-    }
-
-    /// Adds speech of a voice call, or replaces the text of an earlier entry.
-    /// Returns the ID of the entry.
-    func updateSpeech(id: UInt64?, speaker: LiveSpeaker, text: String) -> UInt64 {
-        if let id, let index = transcript.lastIndex(where: { $0.id == id }) {
-            transcript[index] = .speech(id: id, speaker: speaker, text: text)
-            return id
-        }
-        let id = nextID()
-        transcript.append(.speech(id: id, speaker: speaker, text: text))
-        return id
-    }
-
-    func reportError(_ message: String) {
-        transcript.append(.error(id: nextID(), message: message))
-    }
-
-    private func nextID() -> UInt64 {
-        entryCounter &+= 1
-        return entryCounter
-    }
+    // MARK: - Models
 
     func prepareRun() {
         guard let model = remoteModel(for: Configuration.provider) else {
@@ -480,44 +270,58 @@ final class AgentService: AgentServiceProtocol {
         )
     }
 
-    func startRun() {
-        guard !isRunning else {
-            return
+    // MARK: - Turns
+
+    func send(_ text: String) -> Bool {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else {
+            return false
         }
-        let trimmedGoal = goal.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedGoal.isEmpty else {
-            lastError = "Goal is empty."
-            return
+        if let request = requests.pending {
+            return requests.respond(.text(text), to: request.id)
         }
         do {
-            try startRun(goal: trimmedGoal, title: trimmedGoal)
+            try startTurn(message: text)
+            return true
         } catch {
             lastError = error.localizedDescription
+            return false
         }
     }
 
-    /// Starts a run in place of the current one, if any. `title` is what the
-    /// user sees as the goal. `work` is what this run continues, if anything.
-    func startRun(goal: String, title: String, continuing work: AgentWork? = nil) throws {
+    /// Starts a turn in place of the current one, if any. `request` is what
+    /// `message` responds to. The chat already has a spoken message.
+    func startTurn(message: String, respondingTo request: UserRequest? = nil, isSpoken: Bool = false) throws {
         let runner = try makeRunner()
-        if pendingRequest == nil {
-            stopRun()
+        if requests.pending == nil {
+            stopRun(outcome: "Interrupted by the latest message. The last action may be incomplete.")
         }
+        let goal = goal(for: message, respondingTo: request, isSpoken: isSpoken)
 
-        var work = work ?? AgentWork(request: title, goal: goal)
-        work.lastText = nil
-        work.outcome = nil
-        currentWork = work
-        transcript.append(
-            work.answers.isEmpty ? .userGoal(id: nextID(), text: title) : .answer(id: nextID(), text: title)
-        )
-        runState = .running
-        onRunUpdate?(.started(title: title))
+        var turn = ChatTurn(request: message)
+        if request != nil {
+            turn.continuedTurnID = chat.lastTurn?.id
+        }
+        // Late speech restarts a turn that has just begun.
+        if isSpoken, let lastTurn = chat.lastTurn, lastTurn.state == .stopped, lastTurn.actionCount == 0 {
+            chat.discardTurn(lastTurn.id)
+            turn.continuedTurnID = lastTurn.continuedTurnID
+        }
+        turn.entries.append(TurnEntry(content: .message(message)))
+        if !isSpoken {
+            chat.append(ChatItem(turnID: turn.id, content: .user(message)))
+        }
+        chat.append(turn)
+        if isSpoken {
+            chat.assignSpeech(to: turn.id)
+        }
+        isRunning = true
+        onRunUpdate?(.started(request: message))
 
         Task {
             await NotificationManager.requestAuthorizationIfNeeded()
         }
-        liveActivity.start(goal: work.request)
+        liveActivity.start(goal: message)
         // The Live Activity goes on with this run.
         requests.withdraw()
 
@@ -535,11 +339,32 @@ final class AgentService: AgentServiceProtocol {
                 guard let self, activeRun?.id == id else {
                     return
                 }
-                handle(event: event)
+                handle(event)
             }
             self?.runTaskFinished(id: id)
         }
-        activeRun = ActiveRun(id: id, task: task, dispatcher: dispatcher, ledBlinker: blinker)
+        activeRun = ActiveRun(
+            id: id,
+            task: task,
+            turnID: turn.id,
+            dispatcher: dispatcher,
+            ledBlinker: blinker
+        )
+    }
+
+    private func goal(for message: String, respondingTo request: UserRequest?, isSpoken: Bool) -> String {
+        ChatPrompt(
+            message: message,
+            request: request,
+            isSpoken: isSpoken,
+            setup: """
+            Controller: \(client == nil ? "not connected, so that you can't do anything on the device" : "connected")
+            Screen capture: \(screenCapture.state == .capturing ? "on" : "off, so that you can't see the screen")
+            """,
+            conversation: chat.conversation(maxLength: Configuration.conversationLength),
+            previousTurns: chat.latestWork
+        )
+        .goal
     }
 
     private var device: AgentDevice {
@@ -589,13 +414,20 @@ final class AgentService: AgentServiceProtocol {
     }
 
     func stopRun() {
-        if pendingRequest != nil {
-            runState = .idle
+        if requests.pending != nil {
             requests.withdraw()
-            previousWork?.outcome?.append(" The user did not go on.")
+            if let turn = chat.lastTurn {
+                chat.updateTurn(turn.id) { turn in
+                    turn.outcome?.append(" The user did not go on.")
+                }
+            }
             onRunUpdate?(.dismissed)
             return
         }
+        stopRun(outcome: "The user stopped this in the app.")
+    }
+
+    private func stopRun(outcome: String) {
         guard let run = activeRun else {
             return
         }
@@ -607,11 +439,40 @@ final class AgentService: AgentServiceProtocol {
             await run.dispatcher.close()
             run.ledBlinker.turnOff()
         }
-        if case .running = runState {
-            runState = .idle
-            liveActivity.stop()
-            publish(.stopped)
+        isRunning = false
+        // The turn may only be waiting for the last screenshot.
+        if chat.turn(run.turnID)?.state == .running {
+            endTurn(run.turnID, state: .stopped, outcome: outcome)
+            onRunUpdate?(.stopped(outcome: outcome))
         }
+        liveActivity.stop()
+    }
+
+    private func endTurn(_ id: ChatTurn.ID, state: ChatTurn.State, outcome: String) {
+        chat.updateTurn(id) { turn in
+            turn.state = state
+            turn.endDate = .now
+            turn.outcome = outcome
+        }
+    }
+
+    /// Shows the reply, which GPT-Live speaks instead during a call.
+    private func finishTurn(_ id: ChatTurn.ID, success: Bool, summary: String?) {
+        guard let turn = chat.turn(id), turn.state == .running else {
+            return
+        }
+        let reply = summary.flatMap { $0.isEmpty ? nil : $0 } ??
+            turn.lastText ??
+            (success ? "Done." : "Not done.")
+        endTurn(id, state: success ? .succeeded : .unsuccessful, outcome: reply)
+        if !isInCall {
+            chat.append(ChatItem(turnID: id, content: .reply(reply)))
+        }
+        onRunUpdate?(.finished(outcome: reply))
+    }
+
+    func reportError(_ message: String) {
+        chat.append(ChatItem(content: .error(message)))
     }
 
     // MARK: - Requests
@@ -620,43 +481,38 @@ final class AgentService: AgentServiceProtocol {
         requests.pending
     }
 
-    /// The current work, or else the last one.
-    var latestWork: AgentWork? {
-        guard var work = currentWork else {
-            return previousWork
-        }
-        work.outcome = "Interrupted by the latest request. The last action may be incomplete."
-        return work
-    }
-
-    private func ask(_ request: UserRequest) {
+    private func ask(_ request: UserRequest, for turnID: ChatTurn.ID) {
         // The runner sends nothing after a request.
         activeRun?.ledBlinker.turnOff()
         activeRun = nil
-        transcript.append(.question(id: nextID(), text: request.text, choices: request.choices))
-        runState = .waiting(request)
-        publish(.asked(request))
+        isRunning = false
+        chat.append(.question(text: request.text, choices: request.choices), to: turnID)
+        endTurn(turnID, state: .waiting, outcome: "You asked the user: \(request.text)")
+        // The card shows the text until there is a response.
+        if !isInCall {
+            chat.append(ChatItem(id: request.id, turnID: turnID, content: .reply(request.text)))
+        }
+        onRunUpdate?(.asked(request))
         requests.present(request)
     }
 
     private func handle(_ response: UserResponse, to request: UserRequest) {
-        if let text = request.text(of: response) {
+        let text = request.text(of: response)
+        if let text {
             onRunUpdate?(.answered(request: request, text: text))
         }
         if request.isStop(response) {
-            if let text = request.text(of: response) {
-                transcript.append(.answer(id: nextID(), text: text))
+            if let text {
+                chat.append(ChatItem(turnID: chat.lastTurn?.id, content: .user(text)))
             }
             stopRun()
             return
         }
-        guard var work = previousWork, let text = request.text(of: response) else {
+        guard let text else {
             return
         }
-        work.answers.append(AgentWork.Answer(question: request.text, text: text))
-        work.outcome = nil
         do {
-            try startRun(goal: work.continuedGoal, title: text, continuing: work)
+            try startTurn(message: text, respondingTo: request)
         } catch {
             // The request is still pending, so the user can try again.
             let message = error.localizedDescription
@@ -667,43 +523,7 @@ final class AgentService: AgentServiceProtocol {
         }
     }
 
-    private func publish(_ update: AgentRunUpdate) {
-        updateWork(with: update)
-        onRunUpdate?(update)
-    }
-
-    private func updateWork(with update: AgentRunUpdate) {
-        guard var work = currentWork else {
-            return
-        }
-        switch update {
-        case .started, .answered, .dismissed:
-            return
-        case .text(let text):
-            work.lastText = text
-        case .action(let action):
-            work.actions.append(action)
-        case .actionFailed(let message):
-            if let index = work.actions.indices.last {
-                work.actions[index] += " (failed: \(message))"
-            }
-        case .asked(let request):
-            work.outcome = "Asked the user: \(request.text)"
-        case .finished(let success, let summary):
-            let result = summary.flatMap { $0.isEmpty ? nil : $0 } ?? work.lastText
-            work.outcome = result ?? (success ? "Done." : "Not done.")
-        case .failed(let message):
-            work.outcome = "The request failed. \(message)"
-        case .stopped:
-            work.outcome = "The user stopped this in the app."
-        }
-        if work.outcome == nil {
-            currentWork = work
-        } else {
-            currentWork = nil
-            previousWork = work
-        }
-    }
+    // MARK: - Pointer
 
     func click(at position: CGPoint) async throws {
         await closingTask?.value
@@ -726,85 +546,71 @@ final class AgentService: AgentServiceProtocol {
         try client.absoluteMouseButton(.left, pressed: false)
     }
 
-    private func handle(event: AgentEvent) {
+    // MARK: - Events
+
+    private func handle(_ event: AgentEvent) {
+        guard let turnID = activeRun?.turnID else {
+            return
+        }
         switch event {
         case .assistantText(let text):
-            transcript.append(.assistantText(id: nextID(), text: text))
-            publish(.text(text))
+            chat.append(.assistantText(text), to: turnID)
+            onRunUpdate?(.text(text))
             liveActivity.update(statusText: "Thinking…", lastUpdate: text)
-        case .toolUse(let useId, let name, let input):
-            transcript.append(.toolUse(id: nextID(), useId: useId, name: name, input: input))
-            liveActivity.update(statusText: name, lastUpdate: nil)
+        case .toolUse(let id, let name, let input):
+            let entry = TurnEntry(content: .toolUse(id: id, name: name, input: input))
+            chat.append(entry.content, to: turnID)
+            liveActivity.update(statusText: entry.activity ?? name, lastUpdate: nil)
             if name == agentDoneToolName {
                 activeRun?.doneInput = input
-            } else if name != agentAskToolName {
-                publish(.action("\(name) \(TranscriptRow.compactJSON(input))"))
+            } else if entry.isAction {
+                onRunUpdate?(.action("\(name) \(input.compactDescription)"))
             }
-        case .toolResult(let useId, let name, let output):
-            transcript.append(
-                .toolResult(
-                    id: nextID(),
-                    useId: useId,
-                    name: name,
-                    content: output.content,
-                    isError: output.isError
-                )
+        case .toolResult(let id, let name, let output):
+            chat.append(
+                .toolResult(id: id, name: name, content: output.content, isError: output.isError),
+                to: turnID
             )
-            let statusText = output.isError ? "\(name) ✗" : "\(name) →"
-            liveActivity.update(statusText: statusText, lastUpdate: output.content)
-            if name == agentAskToolName {
-                break
-            } else if name != agentDoneToolName {
-                if output.isError {
-                    publish(.actionFailed(output.content))
-                }
-            } else if !output.isError, let doneInput = activeRun?.doneInput {
+            if name == agentDoneToolName, !output.isError, let doneInput = activeRun?.doneInput {
                 // The runner still takes a last screenshot before it finishes.
-                // The spoken result does not have to wait for that.
-                publish(
-                    .finished(
-                        success: doneInput["success"]?.boolValue ?? true,
-                        summary: doneInput["summary"]?.stringValue
-                    )
+                // The reply does not have to wait for that.
+                finishTurn(
+                    turnID,
+                    success: doneInput["success"]?.boolValue ?? true,
+                    summary: doneInput["summary"]?.stringValue
                 )
             }
         case .observation(let output):
-            transcript.append(
-                .observation(
-                    id: nextID(),
-                    content: output.content,
-                    isError: output.isError,
-                    image: output.image.flatMap { UIImage(data: $0.data) }
-                )
+            let image = output.image.flatMap { UIImage(data: $0.data) }
+            chat.append(
+                .observation(content: output.content, isError: output.isError, hasImage: image != nil),
+                image: image,
+                to: turnID
             )
         case .finished(let reason, let summary, let success):
-            transcript.append(
-                .finished(
-                    id: nextID(),
-                    summary: summary,
-                    success: success,
-                    stopReason: String(describing: reason)
-                )
+            let success = success ?? true
+            finishTurn(turnID, success: success, summary: summary)
+            chat.append(
+                .finished(summary: summary, success: success, stopReason: String(describing: reason)),
+                to: turnID
             )
-            let successFlag = success ?? true
-            runState = .finished(success: successFlag, summary: summary)
-            publish(.finished(success: successFlag, summary: summary))
+            isRunning = false
+            let reply = chat.turn(turnID)?.outcome
             Task { [isInCall] in
-                await NotificationManager.notifyFinished(
-                    success: successFlag,
-                    summary: summary,
-                    isSilent: isInCall
-                )
+                await NotificationManager.notifyFinished(success: success, summary: reply, isSilent: isInCall)
             }
-            liveActivity.finish(success: successFlag, summary: summary)
+            liveActivity.finish(success: success, summary: reply)
         case .question(let question):
-            ask(UserRequest(question))
+            ask(UserRequest(question), for: turnID)
         case .stepLimitReached(let limit):
-            ask(UserRequest(stepLimit: limit))
+            ask(UserRequest(stepLimit: limit), for: turnID)
         case .error(let message):
-            transcript.append(.error(id: nextID(), message: message))
-            runState = .failed(message: message)
-            publish(.failed(message: message))
+            isRunning = false
+            chat.append(.error(message), to: turnID)
+            let outcome = "The request failed. \(message)"
+            endTurn(turnID, state: .failed, outcome: outcome)
+            chat.append(ChatItem(turnID: turnID, content: .error(message)))
+            onRunUpdate?(.failed(outcome: outcome))
             Task { [isInCall] in
                 await NotificationManager.notifyError(message: message, isSilent: isInCall)
             }
@@ -818,85 +624,16 @@ final class AgentService: AgentServiceProtocol {
         }
         activeRun = nil
         run.ledBlinker.turnOff()
-        if case .running = runState {
-            runState = .idle
-            publish(.stopped)
-            Task { [isInCall] in
-                await NotificationManager.notifyStopped(isSilent: isInCall)
-            }
-            liveActivity.stop()
+        guard isRunning else {
+            return
         }
-    }
-}
-
-@MainActor
-@Observable
-final class PreviewAgentService: AgentServiceProtocol {
-    var connectionState: ConnectionState
-    var transcript: [TurnEntry]
-    var runState: AgentRunState
-    var goal: String
-    var missingKeyProvider: AgentProvider?
-    var lastError: String?
-
-    init(
-        connectionState: ConnectionState = .disconnected,
-        transcript: [TurnEntry] = [],
-        runState: AgentRunState = .idle,
-        goal: String = "",
-        missingKeyProvider: AgentProvider? = nil,
-        lastError: String? = nil
-    ) {
-        self.connectionState = connectionState
-        self.transcript = transcript
-        self.runState = runState
-        self.goal = goal
-        self.missingKeyProvider = missingKeyProvider
-        self.lastError = lastError
-    }
-
-    func updateAvailability() {
-    }
-
-    func connect() {
-    }
-
-    func disconnect() {
-    }
-
-    func clearTranscript() {
-        transcript.removeAll()
-    }
-
-    func prepareRun() {
-    }
-
-    func startRun() {
-    }
-
-    func stopRun() {
-    }
-
-    func click(at position: CGPoint) async throws {
-    }
-
-    static var sampleTranscript: [TurnEntry] {
-        [
-            .userGoal(id: 1, text: "Open Settings and toggle Wi-Fi."),
-            .assistantText(id: 2, text: "Opening Settings at (100, 400)."),
-            .toolUse(
-                id: 3, useId: "tu_1",
-                name: "mouse_click",
-                input: .object(["x": .int(100), "y": .int(400)])
-            ),
-            .toolResult(
-                id: 4, useId: "tu_1",
-                name: "mouse_click",
-                content: "clicked left at (100, 400)",
-                isError: false
-            ),
-            .observation(id: 5, content: "image 642×1389", isError: false, image: nil),
-            .finished(id: 6, summary: "Toggled Wi-Fi off.", success: true, stopReason: "endTurn"),
-        ]
+        isRunning = false
+        let outcome = "The work ended without a result."
+        endTurn(run.turnID, state: .stopped, outcome: outcome)
+        onRunUpdate?(.stopped(outcome: outcome))
+        Task { [isInCall] in
+            await NotificationManager.notifyStopped(isSilent: isInCall)
+        }
+        liveActivity.stop()
     }
 }

@@ -25,8 +25,6 @@ protocol VoiceCallServiceProtocol: AnyObject, Observable {
     var isAvailable: Bool { get }
     /// When the current call started.
     var startDate: Date? { get }
-    /// What the user said last in the current call.
-    var lastSpeech: String? { get }
     var lastError: String? { get set }
 
     /// Call this when the settings may have changed.
@@ -54,10 +52,6 @@ final class AnyVoiceCallService: VoiceCallServiceProtocol {
 
     var startDate: Date? {
         service.startDate
-    }
-
-    var lastSpeech: String? {
-        service.lastSpeech
     }
 
     var lastError: String? {
@@ -98,8 +92,8 @@ final class VoiceCallService: VoiceCallServiceProtocol {
         var offset: Double
         /// Empty until any speech of the request has arrived.
         var request: String = ""
-        /// Whether the request answers a question of the agent.
-        var isAnswer: Bool = false
+        /// What the request may respond to.
+        var userRequest: UserRequest?
     }
 
     /// The run in progress.
@@ -110,7 +104,6 @@ final class VoiceCallService: VoiceCallServiceProtocol {
     }
 
     private static let model = "gpt-live-1.2"
-    private static let maxConversationLength = 4000
     /// The API accepts 500 tokens. A token is at least about 3 bytes in
     /// Japanese, and more in English.
     private static let maxUpdateSize = 1200
@@ -134,7 +127,6 @@ final class VoiceCallService: VoiceCallServiceProtocol {
                 break
             case .idle:
                 startDate = nil
-                lastSpeech = nil
                 liveActivity.endCall()
             }
             onCallChange(state != .idle)
@@ -143,11 +135,13 @@ final class VoiceCallService: VoiceCallServiceProtocol {
 
     private(set) var isAvailable: Bool = false
     private(set) var startDate: Date?
-    private(set) var lastSpeech: String?
     var lastError: String?
 
     @ObservationIgnored
     private let agentService: AgentService
+
+    @ObservationIgnored
+    private let chat: Chat
 
     @ObservationIgnored
     private let liveActivity: LiveActivityManager
@@ -174,9 +168,9 @@ final class VoiceCallService: VoiceCallServiceProtocol {
     @ObservationIgnored
     private var transcript = LiveTranscript()
 
-    /// Transcript entries of the utterances of this call.
+    /// Chat items of the utterances of this call.
     @ObservationIgnored
-    private var entryIDs: [LiveTranscript.Utterance.ID: UInt64] = [:]
+    private var entryIDs: [LiveTranscript.Utterance.ID: ChatItem.ID] = [:]
 
     @ObservationIgnored
     private var delegation: Delegation?
@@ -192,10 +186,12 @@ final class VoiceCallService: VoiceCallServiceProtocol {
 
     init(
         agentService: AgentService,
+        chat: Chat,
         liveActivity: LiveActivityManager,
         onCallChange: @escaping (Bool) -> Void
     ) {
         self.agentService = agentService
+        self.chat = chat
         self.liveActivity = liveActivity
         self.onCallChange = onCallChange
         updateAvailability()
@@ -354,7 +350,7 @@ final class VoiceCallService: VoiceCallServiceProtocol {
         lastActivityTime = .now
         let utterance = transcript.append(fragment)
         let isNewUtterance = entryIDs[utterance.id] == nil
-        entryIDs[utterance.id] = agentService.updateSpeech(
+        entryIDs[utterance.id] = chat.updateSpeech(
             id: entryIDs[utterance.id],
             speaker: utterance.speaker,
             text: utterance.text
@@ -362,7 +358,6 @@ final class VoiceCallService: VoiceCallServiceProtocol {
         guard fragment.speaker == .user else {
             return
         }
-        lastSpeech = utterance.text
         if isNewUtterance {
             // The user is likely about to ask for something.
             agentService.prepareRun()
@@ -415,12 +410,8 @@ final class VoiceCallService: VoiceCallServiceProtocol {
 
         // This may turn out to be a new request instead of an answer. The goal
         // has everything that the model needs to tell.
-        var work = agentService.latestWork
-        if delegation.isAnswer, let index = work?.answers.indices.last {
-            work?.answers[index].text = delegation.request
-        } else if let question = agentService.pendingRequest {
-            work?.answers.append(AgentWork.Answer(question: question.text, text: delegation.request))
-            delegation.isAnswer = true
+        if let request = agentService.pendingRequest {
+            delegation.userRequest = request
         }
         self.delegation = delegation
 
@@ -431,17 +422,11 @@ final class VoiceCallService: VoiceCallServiceProtocol {
             // The end of this run is not news to anyone.
             currentRun = nil
         }
-        let goal = VoicePrompt.goal(
-            request: delegation.request,
-            conversation: transcript.conversation(maxLength: Self.maxConversationLength),
-            previousWork: work
-        )
-        work?.goal = goal
         do {
-            try agentService.startRun(
-                goal: goal,
-                title: delegation.request,
-                continuing: delegation.isAnswer ? work : nil
+            try agentService.startTurn(
+                message: delegation.request,
+                respondingTo: delegation.userRequest,
+                isSpoken: true
             )
             currentRun?.delegationID = delegation.id
         } catch {
@@ -455,13 +440,11 @@ final class VoiceCallService: VoiceCallServiceProtocol {
 
     private func handle(_ update: AgentRunUpdate) {
         switch update {
-        case .started(let title):
-            currentRun = CurrentRun(request: title)
+        case .started(let request):
+            currentRun = CurrentRun(request: request)
             lastProgressTime = nil
         case .text(let text), .action(let text):
             reportProgress(text)
-        case .actionFailed:
-            break
         case .asked(let question):
             finishRun(outcome: Self.describe(question))
         case .answered(let question, let text):
@@ -469,10 +452,10 @@ final class VoiceCallService: VoiceCallServiceProtocol {
             think("The user already answered this on the screen. Do not ask again. \(Self.describe(question)) Answer: \(text)")
         case .dismissed:
             think("The question needs no answer anymore. Do not ask it again.")
-        case .finished, .failed:
-            finishRun(outcome: agentService.previousWork?.outcome)
-        case .stopped:
-            finishRun(outcome: agentService.previousWork?.outcome, isSpoken: false)
+        case .finished(let outcome), .failed(let outcome):
+            finishRun(outcome: outcome)
+        case .stopped(let outcome):
+            finishRun(outcome: outcome, isSpoken: false)
         }
     }
 
@@ -484,8 +467,8 @@ final class VoiceCallService: VoiceCallServiceProtocol {
         return text
     }
 
-    private func finishRun(outcome: String?, isSpoken: Bool = true) {
-        guard let run = currentRun, let outcome else {
+    private func finishRun(outcome: String, isSpoken: Bool = true) {
+        guard let run = currentRun else {
             return
         }
         currentRun = nil
@@ -544,19 +527,16 @@ final class PreviewVoiceCallService: VoiceCallServiceProtocol {
     var state: VoiceCallState
     var isAvailable: Bool
     var startDate: Date?
-    var lastSpeech: String?
     var lastError: String?
 
     init(
         state: VoiceCallState = .idle,
         isAvailable: Bool = false,
-        startDate: Date? = nil,
-        lastSpeech: String? = nil
+        startDate: Date? = nil
     ) {
         self.state = state
         self.isAvailable = isAvailable
         self.startDate = startDate
-        self.lastSpeech = lastSpeech
     }
 
     func updateAvailability() {

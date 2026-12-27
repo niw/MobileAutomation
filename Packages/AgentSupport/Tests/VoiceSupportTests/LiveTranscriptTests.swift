@@ -95,13 +95,4 @@ struct LiveTranscriptTests {
         transcript.append(fragment(.user, " ", 400 ... 500))
         #expect(transcript.takeRequest(until: 1000) == nil)
     }
-
-    @Test
-    func `keeps newest conversation`() {
-        var transcript = LiveTranscript()
-        transcript.append(fragment(.user, "Hi", 0 ... 300))
-        transcript.append(fragment(.assistant, " Hello", 500 ... 900))
-        #expect(transcript.conversation(maxLength: 100) == "User: Hi\nAssistant: Hello")
-        #expect(transcript.conversation(maxLength: 5) == "Hello")
-    }
 }

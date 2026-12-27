@@ -96,21 +96,6 @@ public struct LiveTranscript: Sendable {
         return text.isEmpty ? nil : text
     }
 
-    /// Returns the newest part of the conversation, one line for each utterance.
-    public func conversation(maxLength: Int) -> String {
-        let text = utterances
-            .sorted { $0.start < $1.start }
-            .map { utterance in
-                let speaker = switch utterance.speaker {
-                case .user: "User"
-                case .assistant: "Assistant"
-                }
-                return "\(speaker): \(utterance.text.trimmingCharacters(in: .whitespacesAndNewlines))"
-            }
-            .joined(separator: "\n")
-        return String(text.suffix(maxLength))
-    }
-
     private func isContinued(_ utterance: Utterance, by fragment: LiveTranscriptFragment) -> Bool {
         guard fragment.start - utterance.end <= Self.maxPause else {
             return false

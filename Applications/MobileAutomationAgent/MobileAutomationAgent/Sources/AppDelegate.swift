@@ -14,6 +14,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
     let screenCaptureService: ScreenCaptureService
     let userRequestCenter: UserRequestCenter
     let agentService: AgentService
+    let chat: Chat
+    let setupService: SetupService
     let voiceCallService: VoiceCallService
 
     private let backgroundAudioManager: BackgroundAudioManager
@@ -24,16 +26,24 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         let liveActivity = LiveActivityManager()
         let userRequestCenter = UserRequestCenter()
         self.userRequestCenter = userRequestCenter
+        let chat = Chat()
+        self.chat = chat
         let agentService = AgentService(
+            chat: chat,
             screenCapture: screenCaptureService,
             requests: userRequestCenter,
             liveActivity: liveActivity
         )
         self.agentService = agentService
+        setupService = SetupService(
+            agentService: agentService.eraseToAnyAgentService(),
+            screenCapture: screenCaptureService.eraseToAnyScreenCaptureService()
+        )
         let backgroundAudioManager = BackgroundAudioManager()
         self.backgroundAudioManager = backgroundAudioManager
         voiceCallService = VoiceCallService(
             agentService: agentService,
+            chat: chat,
             liveActivity: liveActivity
         ) { isInCall in
             backgroundAudioManager.isInCall = isInCall
@@ -58,6 +68,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         agentService.startConnectingAutomatically()
+        setupService.start()
         Task {
             await NotificationManager.removeAllRequests()
         }
@@ -76,11 +87,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        // The main screen shows the question itself.
-        if NotificationManager.isRequest(notification) {
-            return [.sound, .list]
-        }
-        return [.banner, .sound, .list]
+        // The chat shows the same.
+        [.sound, .list]
     }
 
     nonisolated func userNotificationCenter(

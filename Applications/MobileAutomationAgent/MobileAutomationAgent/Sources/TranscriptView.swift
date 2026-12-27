@@ -5,75 +5,37 @@
 //  Created by Yoshimasa Niwa on 5/19/26.
 //
 
-import AgentSupport
 import Foundation
 import SwiftUI
 
+/// The details of one turn.
 struct TranscriptView: View {
-    @Environment(AnyAgentService.self)
-    private var service
+    var turnID: ChatTurn.ID
+
+    @Environment(Chat.self)
+    private var chat
 
     var body: some View {
-        Group {
-            if service.transcript.isEmpty {
-                ContentUnavailableView(
-                    "No Transcript Yet",
-                    systemImage: "text.bubble",
-                    description: Text("Run the agent to populate the transcript.")
-                )
-            } else {
-                transcriptList
+        List {
+            ForEach(chat.turn(turnID)?.entries ?? []) { entry in
+                TranscriptRow(entry: entry, image: chat.images[entry.id])
             }
         }
+        .listStyle(.plain)
+        .defaultScrollAnchor(isRunning ? .bottom : .top)
         .navigationTitle("Transcript")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    service.clearTranscript()
-                } label: {
-                    Label("Clear", systemImage: "trash")
-                }
-                .disabled(service.transcript.isEmpty)
-            }
-        }
     }
 
-    private var transcriptList: some View {
-        ScrollViewReader { proxy in
-            List {
-                ForEach(service.transcript) { entry in
-                    TranscriptRow(entry: entry)
-                        .id(entry.id)
-                }
-            }
-            .listStyle(.plain)
-            .onChange(of: service.transcript.last?.id) { _, newValue in
-                guard let newValue else {
-                    return
-                }
-                withAnimation(.easeOut(duration: 0.15)) {
-                    proxy.scrollTo(newValue, anchor: .bottom)
-                }
-            }
-        }
+    private var isRunning: Bool {
+        chat.turn(turnID)?.state == .running
     }
 }
 
-#Preview("Empty") {
+#Preview {
+    let chat = Chat.sample
     NavigationStack {
-        TranscriptView()
-            .previewEnvironment()
+        TranscriptView(turnID: chat.days[0].turns[0].id)
     }
-}
-
-#Preview("Populated") {
-    NavigationStack {
-        TranscriptView()
-            .environment(
-                PreviewAgentService(transcript: PreviewAgentService.sampleTranscript)
-                    .eraseToAnyAgentService()
-            )
-            .previewEnvironment()
-    }
+    .environment(chat)
 }

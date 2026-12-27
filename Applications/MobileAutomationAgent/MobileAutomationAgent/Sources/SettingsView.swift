@@ -22,6 +22,7 @@ struct SettingsView: View {
         Form {
             ModelSettingsSection(hasOpenAIKey: $hasOpenAIKey, errorMessage: $errorMessage)
             VoiceSettingsSection(hasApiKey: hasOpenAIKey)
+            SetupSettingsSection()
             AdvancedSettingsSection()
         }
         .onAppear {
@@ -64,4 +65,5 @@ struct SettingsView: View {
     NavigationStack {
         SettingsView()
     }
+    .previewEnvironment()
 }

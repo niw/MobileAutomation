@@ -68,7 +68,7 @@ enum Configuration {
         static let effort = "agentEffort"
         static let isFastModeEnabled = "agentFastModeEnabled"
         static let isVoiceCallEnabled = "voiceCallEnabled"
-        static let lastGoal = "agentLastGoal"
+        static let hasPointerWorked = "agentPointerWorked"
     }
 
     enum Defaults {
@@ -166,12 +166,22 @@ enum Configuration {
         ["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"].contains(anthropicModel)
     }
 
-    static var lastGoal: String {
+    /// Whether the test of AssistiveTouch has succeeded once.
+    static var hasPointerWorked: Bool {
         get {
-            UserDefaults.standard.string(forKey: UserDefaultsKey.lastGoal) ?? ""
+            UserDefaults.standard.bool(forKey: UserDefaultsKey.hasPointerWorked)
         }
         set {
-            UserDefaults.standard.set(newValue, forKey: UserDefaultsKey.lastGoal)
+            UserDefaults.standard.set(newValue, forKey: UserDefaultsKey.hasPointerWorked)
+        }
+    }
+
+    /// How many characters of the conversation the model gets word for word.
+    static var conversationLength: Int {
+        switch provider {
+        case .anthropic, .openai: 12000
+        // The on-device model has a small context.
+        case .foundationModel: 2000
         }
     }
 }

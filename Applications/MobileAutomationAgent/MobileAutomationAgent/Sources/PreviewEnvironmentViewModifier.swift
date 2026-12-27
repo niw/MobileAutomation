@@ -12,6 +12,11 @@ struct PreviewEnvironmentViewModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(PreviewAgentService().eraseToAnyAgentService())
+            .environment(Chat())
+            .environment(SetupService(
+                agentService: PreviewAgentService().eraseToAnyAgentService(),
+                screenCapture: PreviewScreenCaptureService().eraseToAnyScreenCaptureService()
+            ))
             .environment(UserRequestCenter())
             .environment(PreviewScreenCaptureService().eraseToAnyScreenCaptureService())
             .environment(PreviewVoiceCallService().eraseToAnyVoiceCallService())

@@ -12,62 +12,37 @@ import SwiftUI
 /// NOTE: iOS reports whether AssistiveTouch is on only during Guided Access, so
 /// this row can't show the setting. It can only test if a click arrives.
 struct AssistiveTouchRow: View {
-    enum Status {
-        case untested
-        case testing
-        case working
-        case notWorking
-    }
-
-    @Binding
-    var status: Status
-
     @Environment(AnyAgentService.self)
     private var service
 
-    @Environment(\.scenePhase)
-    private var scenePhase
-
-    @State
-    private var target = PointerTarget()
-
-    @State
-    private var testTask: Task<Void, Never>?
+    @Environment(SetupService.self)
+    private var setup
 
     var body: some View {
         SetupRow(
             title: "AssistiveTouch",
             systemImage: "cursorarrow.rays",
-            status: rowStatus,
+            status: status,
             message: Text(message),
             link: SetupRowLink(title: "Open Settings", action: openSettings)
         ) {
             Button("Test") {
-                test()
+                setup.testPointer()
             }
             .buttonStyle(.bordered)
-            .disabled(!service.isConnected || service.isRunning || status == .testing)
+            .disabled(!service.isConnected || service.isRunning || setup.pointerStatus == .testing)
             .overlay {
-                if status == .testing {
-                    PointerTargetView(target: target)
+                if setup.pointerStatus == .testing {
+                    PointerTargetView(target: setup.pointerTarget)
                 }
             }
-        }
-        .onChange(of: scenePhase) {
-            // The user may change the setting while this app is not visible.
-            if scenePhase == .background {
-                reset()
-            }
-        }
-        .onChange(of: service.isConnected) {
-            reset()
         }
     }
 
     private var message: LocalizedStringKey {
-        switch status {
+        switch setup.pointerStatus {
         case .untested:
-            "Not tested"
+            "Turn on AssistiveTouch and Show Onscreen Keyboard, then test the pointer"
         case .testing:
             "Testing…"
         case .working:
@@ -77,8 +52,8 @@ struct AssistiveTouchRow: View {
         }
     }
 
-    private var rowStatus: SetupRowStatus {
-        switch status {
+    private var status: SetupRowStatus {
+        switch setup.pointerStatus {
         case .untested:
             .inactive
         case .testing:
@@ -88,29 +63,6 @@ struct AssistiveTouchRow: View {
         case .notWorking:
             .problem
         }
-    }
-
-    private func test() {
-        status = .testing
-        testTask = Task {
-            do {
-                let isWorking = try await target.receivesClick(service.click(at:))
-                try Task.checkCancellation()
-                status = isWorking ? .working : .notWorking
-            } catch {
-                guard !Task.isCancelled else {
-                    return
-                }
-                status = .untested
-                service.lastError = error.localizedDescription
-            }
-        }
-    }
-
-    private func reset() {
-        testTask?.cancel()
-        testTask = nil
-        status = .untested
     }
 
     private func openSettings() {
@@ -125,14 +77,20 @@ struct AssistiveTouchRow: View {
 }
 
 #Preview {
-    List {
-        AssistiveTouchRow(status: .constant(.untested))
-        AssistiveTouchRow(status: .constant(.testing))
-        AssistiveTouchRow(status: .constant(.working))
-        AssistiveTouchRow(status: .constant(.notWorking))
+    let service = PreviewAgentService(connectionState: .connected(deviceName: "Pico Controller"))
+        .eraseToAnyAgentService()
+    VStack {
+        ForEach([SetupService.PointerStatus.untested, .testing, .working, .notWorking], id: \.self) { status in
+            AssistiveTouchRow()
+                .environment(
+                    SetupService(
+                        agentService: service,
+                        screenCapture: PreviewScreenCaptureService().eraseToAnyScreenCaptureService(),
+                        pointerStatus: status
+                    )
+                )
+        }
     }
-    .environment(
-        PreviewAgentService(connectionState: .connected(deviceName: "Pico Controller"))
-            .eraseToAnyAgentService()
-    )
+    .padding()
+    .environment(service)
 }

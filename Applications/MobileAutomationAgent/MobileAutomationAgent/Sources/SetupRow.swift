@@ -32,6 +32,9 @@ struct SetupRow<Action: View>: View {
     @ViewBuilder
     var action: Action
 
+    @ScaledMetric
+    private var iconWidth: CGFloat = 28
+
     @Environment(\.dynamicTypeSize)
     private var dynamicTypeSize
 
@@ -55,6 +58,7 @@ struct SetupRow<Action: View>: View {
             } icon: {
                 icon
             }
+            .labelReservedIconWidth(iconWidth)
             .frame(maxWidth: .infinity, alignment: .leading)
             action
                 .fixedSize()

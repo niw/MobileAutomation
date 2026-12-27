@@ -44,37 +44,4 @@ enum VoicePrompt {
     """
 
     static let missedRequest = "The request could not be heard. Ask the user to repeat it."
-
-    /// The goal of a run started by voice.
-    static func goal(request: String, conversation: String, previousWork: AgentWork?) -> String {
-        var sections = [
-            """
-            The user talks to you through a voice assistant. Carry out the \
-            latest request below.
-
-            - The text is a speech transcript. It may contain mistakes, \
-            unfinished phrases and later corrections.
-            - Earlier conversation and work only explain what the request \
-            refers to. Never repeat actions that were already sent. Check \
-            the screenshot for their effect.
-            - If the request is to stop or cancel, do nothing more and call \
-            `done`.
-            - If the request is unclear, call `ask`.
-            - Speech is easy to mishear. Before you send, buy, delete or \
-            publish something, always call `ask`, unless the user has \
-            already agreed to that same question.
-            - If the screenshot already answers a question, call `done` \
-            right away.
-            - The summary of `done` and the question of `ask` are spoken to \
-            the user. Write one or two short sentences in the user's language, \
-            with the answer itself.
-            """,
-        ]
-        if let previousWork {
-            sections.append("# Previous work\n\nRequest: \(previousWork.request)\n\n\(previousWork.details)")
-        }
-        sections.append("# Conversation\n\n\(conversation)")
-        sections.append("# Latest request\n\n\(request)")
-        return sections.joined(separator: "\n\n")
-    }
 }

@@ -255,6 +255,17 @@ Steps**. It then stops, and your answer starts it again. You can answer:
 This depends on the model, so it is no guarantee. Watch the agent when a mistake
 would be expensive.
 
+### Floating transcript
+
+Turn on **Floating Transcript** in **Settings** to see the last steps of the agent
+while other apps are open. A floating window appears when you leave the app during
+the work or a voice call. It closes when you return, or 10 seconds after the work ends.
+If you close it yourself, it only comes back after you return to the app.
+
+- The window is black in the screenshots of the agent, and it can't click what is below.
+  Move the window if it is in the way, or swipe it to the edge of the screen to hide it.
+- It does not show what the agent types.
+
 ### Voice call
 
 You can talk with the agent while it works, also while other apps are open.

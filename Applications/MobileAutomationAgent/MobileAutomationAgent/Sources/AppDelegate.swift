@@ -18,6 +18,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
     let chat: Chat
     let setupService: SetupService
     let voiceCallService: VoiceCallService
+    let transcriptPictureInPicture: TranscriptPictureInPicture
 
     private let backgroundAudioManager: BackgroundAudioManager
 
@@ -44,12 +45,23 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         userRequestCenter.add(setupService)
         let backgroundAudioManager = BackgroundAudioManager()
         self.backgroundAudioManager = backgroundAudioManager
-        voiceCallService = VoiceCallService(
+        let voiceCallService = VoiceCallService(
             agentService: agentService,
             chat: chat,
             liveActivity: liveActivity
         ) { isInCall in
             backgroundAudioManager.isInCall = isInCall
+        }
+        self.voiceCallService = voiceCallService
+        transcriptPictureInPicture = TranscriptPictureInPicture(chat: chat) {
+            TranscriptPictureInPicture.Activity(
+                isRunning: agentService.isRunning,
+                isInCall: voiceCallService.state != .idle,
+                callStartDate: voiceCallService.startDate,
+                isRequestPending: userRequestCenter.pending != nil
+            )
+        } onAudioSessionUseChange: { isUsed in
+            backgroundAudioManager.isFloatingWindowReady = isUsed
         }
 
         super.init()
@@ -75,6 +87,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         }
         agentService.startConnectingAutomatically()
         setupService.start()
+        transcriptPictureInPicture.updateAvailability()
         Task {
             await NotificationManager.removeAllRequests()
         }

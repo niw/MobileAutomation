@@ -8,7 +8,8 @@
 import AVFoundation
 import Foundation
 
-/// Keeps the app running in the background by playing audio.
+/// Keeps the app running in the background by playing audio. The floating window
+/// needs the same already before the app enters the background.
 ///
 /// A voice call does the same by itself, and has its own audio session
 /// settings. Changing or deactivating the session would break the call, so this
@@ -16,6 +17,12 @@ import Foundation
 @MainActor
 final class BackgroundAudioManager {
     var isInBackground: Bool = false {
+        didSet {
+            update()
+        }
+    }
+
+    var isFloatingWindowReady: Bool = false {
         didSet {
             update()
         }
@@ -36,7 +43,7 @@ final class BackgroundAudioManager {
     }
 
     private func update() {
-        let shouldPlay = isInBackground && !isInCall
+        let shouldPlay = (isInBackground || isFloatingWindowReady) && !isInCall
         guard shouldPlay != isPlaying else {
             return
         }

@@ -68,6 +68,7 @@ enum Configuration {
         static let effort = "agentEffort"
         static let isFastModeEnabled = "agentFastModeEnabled"
         static let isVoiceCallEnabled = "voiceCallEnabled"
+        static let isFloatingTranscriptEnabled = "floatingTranscriptEnabled"
         static let hasPointerWorked = "agentPointerWorked"
     }
 
@@ -81,6 +82,7 @@ enum Configuration {
         static let effort: EffortSetting = .low
         static let isFastModeEnabled = false
         static let isVoiceCallEnabled = false
+        static let isFloatingTranscriptEnabled = false
     }
 
     static var provider: AgentProvider {
@@ -158,6 +160,14 @@ enum Configuration {
             value
         } else {
             Defaults.isVoiceCallEnabled
+        }
+    }
+
+    static var isFloatingTranscriptEnabled: Bool {
+        if let value = UserDefaults.standard.value(forKey: UserDefaultsKey.isFloatingTranscriptEnabled) as? Bool {
+            value
+        } else {
+            Defaults.isFloatingTranscriptEnabled
         }
     }
 

@@ -20,6 +20,7 @@ struct AppDelegateEnvironmentViewModifier: ViewModifier {
             .environment(appDelegate.userRequestCenter)
             .environment(appDelegate.screenCaptureService.eraseToAnyScreenCaptureService())
             .environment(appDelegate.voiceCallService.eraseToAnyVoiceCallService())
+            .environment(appDelegate.transcriptPictureInPicture)
     }
 }
 

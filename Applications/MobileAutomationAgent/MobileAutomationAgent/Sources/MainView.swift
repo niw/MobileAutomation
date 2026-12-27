@@ -22,6 +22,10 @@ struct MainView: View {
     @Environment(SetupService.self)
     private var setup
 
+    /// `nil` in previews.
+    @Environment(TranscriptPictureInPicture.self)
+    private var pictureInPicture: TranscriptPictureInPicture?
+
     @Environment(\.scenePhase)
     private var scenePhase
 
@@ -62,6 +66,13 @@ struct MainView: View {
                     }
                 }
         }
+        .background {
+            if let window = pictureInPicture?.window {
+                PictureInPictureSourceView(view: window.sourceView)
+                    .id(ObjectIdentifier(window))
+                    .frame(width: 240, height: 160)
+            }
+        }
         .sheet(isPresented: $isSettingsPresented, onDismiss: updateAvailability) {
             NavigationStack {
                 SettingsView()
@@ -96,6 +107,9 @@ struct MainView: View {
             if scenePhase == .background {
                 setup.resetPointerTest()
             }
+            if scenePhase == .active {
+                pictureInPicture?.appDidBecomeActive()
+            }
         }
     }
 
@@ -128,6 +142,7 @@ struct MainView: View {
     private func updateAvailability() {
         service.updateAvailability()
         voiceCall.updateAvailability()
+        pictureInPicture?.updateAvailability()
     }
 }
 

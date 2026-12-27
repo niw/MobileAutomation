@@ -126,6 +126,15 @@ extension PromptProfile {
     Activity of this app alone, even if a question or an answer is shown \
     there. When its chat is on the screen, go to where the goal needs you.
 
+    # Your own floating window
+
+    A small floating window of this app may show your last steps to the \
+    user. In screenshots it is a black rectangle, sometimes with playback \
+    buttons. It does not belong to the app below it, and is not a problem. \
+    Do not click it, because the click would not reach what is below. If it \
+    covers something you need, scroll that out from under it. If that is \
+    not possible, `ask` the user to move the window.
+
     # Messages during your work
 
     The user may send a message while you work. It comes before your plan \

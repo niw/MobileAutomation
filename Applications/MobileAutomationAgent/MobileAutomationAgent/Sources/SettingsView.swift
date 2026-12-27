@@ -22,6 +22,9 @@ struct SettingsView: View {
         Form {
             ModelSettingsSection(hasOpenAIKey: $hasOpenAIKey, errorMessage: $errorMessage)
             VoiceSettingsSection(hasApiKey: hasOpenAIKey)
+            if TranscriptPictureInPicture.isSupported {
+                FloatingTranscriptSettingsSection()
+            }
             SetupSettingsSection()
             AdvancedSettingsSection()
             ChatSettingsSection()

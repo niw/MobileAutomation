@@ -28,6 +28,11 @@ final class FakeLiveServer: NSObject, Sendable {
 
     func answer(to offer: String) async throws -> String {
         let factory = RTCPeerConnectionFactory()
+        // A firewall or VPN may drop what this computer sends to its own address
+        // in any other network.
+        let options = RTCPeerConnectionFactoryOptions()
+        options.ignoreLoopbackNetworkAdapter = false
+        factory.setOptions(options)
         let configuration = RTCConfiguration()
         configuration.sdpSemantics = .unifiedPlan
         let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)

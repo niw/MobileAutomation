@@ -96,6 +96,10 @@ public final actor LiveSession {
         }
         Self.configureAudioSession()
 
+        // NOTE: Sending can fail with `EPIPE`, depending on the network. WebRTC
+        // handles the error, but the signal would end the process.
+        signal(SIGPIPE, SIG_IGN)
+
         let factory = RTCPeerConnectionFactory()
         let configuration = RTCConfiguration()
         configuration.sdpSemantics = .unifiedPlan

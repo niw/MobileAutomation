@@ -22,8 +22,8 @@ enum ConnectionState {
 enum AgentRunState {
     case idle
     case running
-    /// The last run ended with this question. The answer starts another one.
-    case waiting(PendingQuestion)
+    /// The last run ended with this request. The response starts another one.
+    case waiting(UserRequest)
     case finished(success: Bool, summary: String?)
     case failed(message: String)
 }
@@ -34,11 +34,11 @@ enum AgentRunUpdate {
     case text(String)
     case action(String)
     case actionFailed(String)
-    case asked(PendingQuestion)
+    case asked(UserRequest)
     /// The user answered in the app, a notification, the Live Activity or with
     /// the board.
-    case answered(question: PendingQuestion, text: String)
-    /// The question needs no answer anymore.
+    case answered(request: UserRequest, text: String)
+    /// The request needs no response anymore.
     case dismissed
     case finished(success: Bool, summary: String?)
     case failed(message: String)
@@ -100,11 +100,8 @@ protocol AgentServiceProtocol: AnyObject, Observable {
     /// Shortens the start of a run that is likely to follow soon.
     func prepareRun()
     func startRun()
-    /// Also withdraws a pending question.
+    /// Also withdraws a pending request.
     func stopRun()
-    /// Returns `false` without doing anything unless the question is pending.
-    @discardableResult
-    func answer(_ answer: PendingQuestion.Answer, to id: PendingQuestion.ID) -> Bool
     /// Clicks while no run is in progress. `position` is from 0 to 1 on each
     /// axis of the screen.
     func click(at position: CGPoint) async throws
@@ -123,13 +120,6 @@ extension AgentServiceProtocol {
             return true
         }
         return false
-    }
-
-    var pendingQuestion: PendingQuestion? {
-        if case .waiting(let question) = runState {
-            return question
-        }
-        return nil
     }
 }
 
@@ -204,11 +194,6 @@ final class AnyAgentService: AgentServiceProtocol {
         service.stopRun()
     }
 
-    @discardableResult
-    func answer(_ answer: PendingQuestion.Answer, to id: PendingQuestion.ID) -> Bool {
-        service.answer(answer, to: id)
-    }
-
     func click(at position: CGPoint) async throws {
         try await service.click(at: position)
     }
@@ -251,12 +236,6 @@ final class AgentService: AgentServiceProtocol {
         var doneInput: JSONValue?
     }
 
-    /// A question that the board waits for.
-    private struct BoardConfirmation {
-        var number: Int
-        var questionID: PendingQuestion.ID
-    }
-
     var connectionState: ConnectionState = .disconnected
     var transcript: [TurnEntry] = []
     var runState: AgentRunState = .idle
@@ -285,17 +264,6 @@ final class AgentService: AgentServiceProtocol {
     private var client: Client?
 
     @ObservationIgnored
-    private var boardConfirmation: BoardConfirmation?
-
-    /// The last number that was used, so that a late answer matches no other
-    /// question.
-    @ObservationIgnored
-    private var boardConfirmationNumber: Int = 0
-
-    @ObservationIgnored
-    private var boardAnswerTask: Task<Void, Never>?
-
-    @ObservationIgnored
     private var preparedRun: PreparedRun?
 
     @ObservationIgnored
@@ -311,9 +279,13 @@ final class AgentService: AgentServiceProtocol {
     @ObservationIgnored
     var onRunUpdate: ((AgentRunUpdate) -> Void)?
 
-    /// Set while the result of a run is spoken.
+    /// Set while results and requests are spoken.
     @ObservationIgnored
-    var isNotificationSilent: Bool = false
+    var isInCall: Bool = false {
+        didSet {
+            notificationPresenter.isSilent = isInCall
+        }
+    }
 
     /// What the current run belongs to.
     @ObservationIgnored
@@ -323,12 +295,17 @@ final class AgentService: AgentServiceProtocol {
     @ObservationIgnored
     private(set) var previousWork: AgentWork?
 
-    /// Keeps the notification of a question and its removal in order.
-    @ObservationIgnored
-    private var questionTask: Task<Void, Never>?
-
     @ObservationIgnored
     private var entryCounter: UInt64 = 0
+
+    @ObservationIgnored
+    private let requests: UserRequestCenter
+
+    @ObservationIgnored
+    private let boardPresenter: BoardRequestPresenter
+
+    @ObservationIgnored
+    private let notificationPresenter = NotificationRequestPresenter()
 
     @ObservationIgnored
     private let liveActivity: LiveActivityManager
@@ -336,12 +313,21 @@ final class AgentService: AgentServiceProtocol {
     init(
         captureScreen: @escaping ScreenCapture,
         settleScreen: @escaping ScreenSettle,
+        requests: UserRequestCenter,
         liveActivity: LiveActivityManager
     ) {
         self.captureScreen = captureScreen
         self.settleScreen = settleScreen
+        self.requests = requests
         self.liveActivity = liveActivity
+        boardPresenter = BoardRequestPresenter(center: requests)
+        requests.add(boardPresenter)
+        requests.add(notificationPresenter)
+        requests.add(liveActivity)
         updateAvailability()
+        requests.onResponse = { [weak self] request, response in
+            self?.handle(response, to: request)
+        }
     }
 
     func updateAvailability() {
@@ -362,9 +348,7 @@ final class AgentService: AgentServiceProtocol {
             do {
                 let client = try Client()
                 self.client = client
-                // The app may have ended during a question.
-                try? client.cancelConfirmation()
-                receiveBoardAnswers(from: client)
+                boardPresenter.client = client
                 connectionState = .connected(deviceName: client.deviceName)
             } catch {
                 self.client = nil
@@ -375,8 +359,7 @@ final class AgentService: AgentServiceProtocol {
 
     func disconnect() {
         stopRun()
-        boardAnswerTask?.cancel()
-        boardAnswerTask = nil
+        boardPresenter.client = nil
         client = nil
         connectionState = .disconnected
     }
@@ -484,10 +467,7 @@ final class AgentService: AgentServiceProtocol {
             throw AgentRunError(errorDescription: "Not connected.")
         }
         let runner = try makeRunner()
-        if let question = pendingQuestion {
-            // The Live Activity goes on with this run.
-            withdraw(question)
-        } else {
+        if pendingRequest == nil {
             stopRun()
         }
 
@@ -505,6 +485,8 @@ final class AgentService: AgentServiceProtocol {
             await NotificationManager.requestAuthorizationIfNeeded()
         }
         liveActivity.start(goal: work.request)
+        // The Live Activity goes on with this run.
+        requests.withdraw()
 
         let blinker = LEDBlinker(client: client)
         let dispatcher = AgentToolDispatcher(
@@ -562,9 +544,9 @@ final class AgentService: AgentServiceProtocol {
     }
 
     func stopRun() {
-        if let question = pendingQuestion {
-            withdraw(question)
-            liveActivity.stop()
+        if pendingRequest != nil {
+            runState = .idle
+            requests.withdraw()
             previousWork?.outcome?.append(" The user did not go on.")
             onRunUpdate?(.dismissed)
             return
@@ -587,7 +569,11 @@ final class AgentService: AgentServiceProtocol {
         }
     }
 
-    // MARK: - Questions
+    // MARK: - Requests
+
+    var pendingRequest: UserRequest? {
+        requests.pending
+    }
 
     /// The current work, or else the last one.
     var latestWork: AgentWork? {
@@ -598,107 +584,42 @@ final class AgentService: AgentServiceProtocol {
         return work
     }
 
-    private func ask(_ question: PendingQuestion) {
-        // The runner sends nothing after a question.
+    private func ask(_ request: UserRequest) {
+        // The runner sends nothing after a request.
         activeRun?.ledBlinker.turnOff()
         activeRun = nil
-        transcript.append(.question(id: nextID(), text: question.text, choices: question.choices))
-        runState = .waiting(question)
-        publish(.asked(question))
-        let previousTask = questionTask
-        questionTask = Task { [isNotificationSilent] in
-            await previousTask?.value
-            await NotificationManager.notifyQuestion(question, isSilent: isNotificationSilent)
-        }
-        liveActivity.ask(question)
-        requestBoardConfirmation(of: question)
+        transcript.append(.question(id: nextID(), text: request.text, choices: request.choices))
+        runState = .waiting(request)
+        publish(.asked(request))
+        requests.present(request)
     }
 
-    private func withdraw(_ question: PendingQuestion) {
-        runState = .idle
-        cancelBoardConfirmation()
-        let previousTask = questionTask
-        questionTask = Task {
-            await previousTask?.value
-            NotificationManager.removeQuestion(question)
+    private func handle(_ response: UserResponse, to request: UserRequest) {
+        if let text = request.text(of: response) {
+            onRunUpdate?(.answered(request: request, text: text))
         }
-    }
-
-    @discardableResult
-    func answer(_ answer: PendingQuestion.Answer, to id: PendingQuestion.ID) -> Bool {
-        guard let question = pendingQuestion,
-              question.id == id,
-              var work = previousWork,
-              let text = question.text(of: answer)
-        else {
-            return false
-        }
-        onRunUpdate?(.answered(question: question, text: text))
-        if question.isStop(answer) {
-            transcript.append(.answer(id: nextID(), text: text))
+        if request.isStop(response) {
+            if let text = request.text(of: response) {
+                transcript.append(.answer(id: nextID(), text: text))
+            }
             stopRun()
-            return true
+            return
         }
-        work.answers.append(AgentWork.Answer(question: question.text, text: text))
+        guard var work = previousWork, let text = request.text(of: response) else {
+            return
+        }
+        work.answers.append(AgentWork.Answer(question: request.text, text: text))
         work.outcome = nil
         do {
             try startRun(goal: work.continuedGoal, title: text, continuing: work)
         } catch {
-            // The question is still pending, so the user can try again.
+            // The request is still pending, so the user can try again.
             let message = error.localizedDescription
             lastError = message
-            Task { [isNotificationSilent] in
-                await NotificationManager.notifyError(message: message, isSilent: isNotificationSilent)
-            }
-            requestBoardConfirmation(of: question)
-        }
-        return true
-    }
-
-    // MARK: - Board
-
-    private func requestBoardConfirmation(of question: PendingQuestion) {
-        guard question.isAnswerableOnBoard, let client else {
-            return
-        }
-        let numbers = Client.confirmationNumbers
-        boardConfirmationNumber = boardConfirmationNumber < numbers.upperBound
-            ? boardConfirmationNumber + 1
-            : numbers.lowerBound
-        do {
-            try client.requestConfirmation(number: boardConfirmationNumber)
-            boardConfirmation = BoardConfirmation(number: boardConfirmationNumber, questionID: question.id)
-        } catch {
-            // The question can still be answered everywhere else.
-            boardConfirmation = nil
-        }
-    }
-
-    private func cancelBoardConfirmation() {
-        guard boardConfirmation != nil else {
-            return
-        }
-        boardConfirmation = nil
-        try? client?.cancelConfirmation()
-    }
-
-    private func receiveBoardAnswers(from client: Client) {
-        boardAnswerTask?.cancel()
-        let answers = client.confirmationAnswers
-        boardAnswerTask = Task { [weak self] in
-            for await answer in answers {
-                self?.handle(boardAnswer: answer)
+            Task { [isInCall] in
+                await NotificationManager.notifyError(message: message, isSilent: isInCall)
             }
         }
-    }
-
-    private func handle(boardAnswer: ConfirmationAnswer) {
-        guard let confirmation = boardConfirmation, confirmation.number == boardAnswer.number else {
-            return
-        }
-        // The board waits for one answer only.
-        boardConfirmation = nil
-        answer(.choice(boardAnswer.isAllowed ? 0 : 1), to: confirmation.questionID)
     }
 
     private func publish(_ update: AgentRunUpdate) {
@@ -721,8 +642,8 @@ final class AgentService: AgentServiceProtocol {
             if let index = work.actions.indices.last {
                 work.actions[index] += " (failed: \(message))"
             }
-        case .asked(let question):
-            work.outcome = "Asked the user: \(question.text)"
+        case .asked(let request):
+            work.outcome = "Asked the user: \(request.text)"
         case .finished(let success, let summary):
             let result = summary.flatMap { $0.isEmpty ? nil : $0 } ?? work.lastText
             work.outcome = result ?? (success ? "Done." : "Not done.")
@@ -823,24 +744,24 @@ final class AgentService: AgentServiceProtocol {
             let successFlag = success ?? true
             runState = .finished(success: successFlag, summary: summary)
             publish(.finished(success: successFlag, summary: summary))
-            Task { [isNotificationSilent] in
+            Task { [isInCall] in
                 await NotificationManager.notifyFinished(
                     success: successFlag,
                     summary: summary,
-                    isSilent: isNotificationSilent
+                    isSilent: isInCall
                 )
             }
             liveActivity.finish(success: successFlag, summary: summary)
         case .question(let question):
-            ask(PendingQuestion(question))
+            ask(UserRequest(question))
         case .stepLimitReached(let limit):
-            ask(PendingQuestion(stepLimit: limit))
+            ask(UserRequest(stepLimit: limit))
         case .error(let message):
             transcript.append(.error(id: nextID(), message: message))
             runState = .failed(message: message)
             publish(.failed(message: message))
-            Task { [isNotificationSilent] in
-                await NotificationManager.notifyError(message: message, isSilent: isNotificationSilent)
+            Task { [isInCall] in
+                await NotificationManager.notifyError(message: message, isSilent: isInCall)
             }
             liveActivity.finish(success: false, summary: message)
         }
@@ -855,8 +776,8 @@ final class AgentService: AgentServiceProtocol {
         if case .running = runState {
             runState = .idle
             publish(.stopped)
-            Task { [isNotificationSilent] in
-                await NotificationManager.notifyStopped(isSilent: isNotificationSilent)
+            Task { [isInCall] in
+                await NotificationManager.notifyStopped(isSilent: isInCall)
             }
             liveActivity.stop()
         }
@@ -909,11 +830,6 @@ final class PreviewAgentService: AgentServiceProtocol {
     }
 
     func stopRun() {
-    }
-
-    @discardableResult
-    func answer(_ answer: PendingQuestion.Answer, to id: PendingQuestion.ID) -> Bool {
-        false
     }
 
     func click(at position: CGPoint) async throws {

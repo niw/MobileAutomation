@@ -15,6 +15,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
     private static let captureScale: CGFloat = 0.5
 
     let screenCaptureService: ScreenCaptureService
+    let userRequestCenter: UserRequestCenter
     let agentService: AgentService
     let voiceCallService: VoiceCallService
 
@@ -25,6 +26,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         self.screenCaptureService = screenCaptureService
         let captureScale = Self.captureScale
         let liveActivity = LiveActivityManager()
+        let userRequestCenter = UserRequestCenter()
+        self.userRequestCenter = userRequestCenter
         let agentService = AgentService(
             captureScreen: {
                 await screenCaptureService.capture(scale: captureScale)
@@ -32,6 +35,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
             settleScreen: { start in
                 await screenCaptureService.settle(since: start)
             },
+            requests: userRequestCenter,
             liveActivity: liveActivity
         )
         self.agentService = agentService
@@ -51,8 +55,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
             voiceCallService.hangUp()
         }
         AppDependencyManager.shared.add(dependency: voiceCallControl)
-        let questionControl = QuestionControl { [agentService] id, choice in
-            agentService.answer(.choice(choice), to: id)
+        let questionControl = QuestionControl { [userRequestCenter] id, choice in
+            userRequestCenter.respond(.choice(choice), to: id)
         }
         AppDependencyManager.shared.add(dependency: questionControl)
     }
@@ -63,7 +67,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         Task {
-            await NotificationManager.removeAllQuestions()
+            await NotificationManager.removeAllRequests()
         }
         return true
     }
@@ -81,7 +85,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         // The main screen shows the question itself.
-        if NotificationManager.isQuestion(notification) {
+        if NotificationManager.isRequest(notification) {
             return [.sound, .list]
         }
         return [.banner, .sound, .list]
@@ -92,12 +96,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
-        let answer = NotificationManager.answer(of: response)
+        let userResponse = NotificationManager.userResponse(of: response)
         // NOTE: The `async` variant of this method calls the completion handler
         // on another thread, which UIKit does not allow.
         Task { @MainActor in
-            if let answer, !agentService.answer(answer.answer, to: answer.id) {
-                await NotificationManager.notifyQuestionExpired()
+            if let userResponse, !userRequestCenter.respond(userResponse.response, to: userResponse.id) {
+                await NotificationManager.notifyRequestExpired()
             }
             completionHandler()
         }

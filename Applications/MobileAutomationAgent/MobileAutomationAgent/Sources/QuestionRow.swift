@@ -13,10 +13,13 @@ struct QuestionRow: View {
     @Environment(AnyAgentService.self)
     private var service
 
+    @Environment(UserRequestCenter.self)
+    private var requests
+
     @State
     private var reply: String = ""
 
-    var question: PendingQuestion
+    var question: UserRequest
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -26,7 +29,7 @@ struct QuestionRow: View {
                 Text(question.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
-                    service.stopRun()
+                    requests.respond(.dismissed, to: question.id)
                 } label: {
                     Label("Dismiss", systemImage: "xmark.circle.fill")
                         .labelStyle(.iconOnly)
@@ -49,7 +52,7 @@ struct QuestionRow: View {
                 TextField("Answer", text: $reply, axis: .vertical)
                     .lineLimit(1 ... 4)
                 Button {
-                    service.answer(.text(reply), to: question.id)
+                    requests.respond(.text(reply), to: question.id)
                 } label: {
                     Label("Send", systemImage: "arrow.up.circle.fill")
                         .labelStyle(.iconOnly)
@@ -81,7 +84,7 @@ struct QuestionRow: View {
     private var choiceButtons: some View {
         ForEach(Array(question.choices.enumerated()), id: \.offset) { index, choice in
             Button {
-                service.answer(.choice(index), to: question.id)
+                requests.respond(.choice(index), to: question.id)
             } label: {
                 Text(choice)
                     .frame(maxWidth: .infinity)
@@ -93,12 +96,12 @@ struct QuestionRow: View {
 #Preview {
     List {
         QuestionRow(
-            question: PendingQuestion(
+            question: UserRequest(
                 .init(text: "Send “See you at 7” to Alex?", choices: ["Send", "Don't Send"])
             )
         )
-        QuestionRow(question: PendingQuestion(.init(text: "Which Alex do you mean?")))
-        QuestionRow(question: PendingQuestion(stepLimit: 30))
+        QuestionRow(question: UserRequest(.init(text: "Which Alex do you mean?")))
+        QuestionRow(question: UserRequest(stepLimit: 30))
     }
     .previewEnvironment()
 }

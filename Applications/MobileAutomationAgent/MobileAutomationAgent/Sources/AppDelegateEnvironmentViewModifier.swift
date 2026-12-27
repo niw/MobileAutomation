@@ -15,6 +15,7 @@ struct AppDelegateEnvironmentViewModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(appDelegate.agentService.eraseToAnyAgentService())
+            .environment(appDelegate.userRequestCenter)
             .environment(appDelegate.screenCaptureService.eraseToAnyScreenCaptureService())
             .environment(appDelegate.voiceCallService.eraseToAnyVoiceCallService())
     }

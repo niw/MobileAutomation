@@ -9,7 +9,7 @@ import Foundation
 import UserNotifications
 
 enum NotificationManager {
-    private static let questionCategoryPrefix = "question-"
+    private static let requestCategoryPrefix = "question-"
     private static let choiceActionPrefix = "choice-"
     private static let replyActionIdentifier = "reply"
 
@@ -58,15 +58,15 @@ enum NotificationManager {
         await send(content: content)
     }
 
-    // MARK: - Questions
+    // MARK: - Requests
 
-    /// Shows `question` with a button for each choice and one to reply.
+    /// Shows `request` with a button for each choice and one to reply.
     ///
     /// NOTE: A banner shows only the first two actions, which are the choices.
-    static func notifyQuestion(_ question: PendingQuestion, isSilent: Bool) async {
+    static func notifyRequest(_ request: UserRequest, isSilent: Bool) async {
         // The choices could send or delete something, so nobody else may take
         // them on a locked device.
-        var actions = question.choices.enumerated().map { index, choice in
+        var actions = request.choices.enumerated().map { index, choice in
             UNNotificationAction(
                 identifier: "\(choiceActionPrefix)\(index)",
                 title: choice,
@@ -82,9 +82,9 @@ enum NotificationManager {
                 textInputPlaceholder: "Answer"
             )
         )
-        // The titles belong to the category, so each question needs its own.
+        // The titles belong to the category, so each request needs its own.
         let category = UNNotificationCategory(
-            identifier: "\(questionCategoryPrefix)\(question.id.uuidString)",
+            identifier: "\(requestCategoryPrefix)\(request.id.uuidString)",
             actions: actions,
             intentIdentifiers: []
         )
@@ -95,43 +95,43 @@ enum NotificationManager {
 
         let content = UNMutableNotificationContent()
         content.title = "The agent has a question"
-        content.body = question.text
+        content.body = request.text
         content.categoryIdentifier = category.identifier
         content.sound = isSilent ? nil : .default
-        await send(content: content, identifier: question.id.uuidString)
+        await send(content: content, identifier: request.id.uuidString)
     }
 
-    static func notifyQuestionExpired() async {
+    static func notifyRequestExpired() async {
         let content = UNMutableNotificationContent()
         content.title = "The agent no longer waits for this answer"
         content.body = "Open the app to start again."
         await send(content: content)
     }
 
-    static func removeQuestion(_ question: PendingQuestion) {
+    static func removeRequest(_ request: UserRequest) {
         UNUserNotificationCenter.current()
-            .removeDeliveredNotifications(withIdentifiers: [question.id.uuidString])
+            .removeDeliveredNotifications(withIdentifiers: [request.id.uuidString])
     }
 
-    /// Removes the questions of a process that ended before the answer.
-    static func removeAllQuestions() async {
+    /// Removes the requests of a process that ended before the response.
+    static func removeAllRequests() async {
         let center = UNUserNotificationCenter.current()
         let identifiers = await center.deliveredNotifications()
             .map(\.request)
-            .filter { $0.content.categoryIdentifier.hasPrefix(questionCategoryPrefix) }
+            .filter { $0.content.categoryIdentifier.hasPrefix(requestCategoryPrefix) }
             .map(\.identifier)
         center.removeDeliveredNotifications(withIdentifiers: identifiers)
     }
 
-    static func isQuestion(_ notification: UNNotification) -> Bool {
-        notification.request.content.categoryIdentifier.hasPrefix(questionCategoryPrefix)
+    static func isRequest(_ notification: UNNotification) -> Bool {
+        notification.request.content.categoryIdentifier.hasPrefix(requestCategoryPrefix)
     }
 
-    /// Returns `nil` if `response` does not answer a question.
-    static func answer(
+    /// Returns `nil` if `response` does not respond to a request.
+    static func userResponse(
         of response: UNNotificationResponse
-    ) -> (id: PendingQuestion.ID, answer: PendingQuestion.Answer)? {
-        guard isQuestion(response.notification),
+    ) -> (id: UserRequest.ID, response: UserResponse)? {
+        guard isRequest(response.notification),
               let id = UUID(uuidString: response.notification.request.identifier)
         else {
             return nil

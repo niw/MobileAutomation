@@ -124,7 +124,7 @@ final class VoiceCallService: VoiceCallServiceProtocol {
 
     private(set) var state: VoiceCallState = .idle {
         didSet {
-            agentService.isNotificationSilent = state == .active
+            agentService.isInCall = state == .active
             switch state {
             case .connecting:
                 liveActivity.startCall()
@@ -333,7 +333,7 @@ final class VoiceCallService: VoiceCallServiceProtocol {
             hangUpWhenIdle()
             if let currentRun {
                 think("The backend is already working on this request: \(currentRun.request)")
-            } else if let question = agentService.pendingQuestion {
+            } else if let question = agentService.pendingRequest {
                 think("The backend waits for the user's answer. Delegate it when you hear it. \(Self.describe(question))")
             }
         case .transcript(let fragment):
@@ -418,7 +418,7 @@ final class VoiceCallService: VoiceCallServiceProtocol {
         var work = agentService.latestWork
         if delegation.isAnswer, let index = work?.answers.indices.last {
             work?.answers[index].text = delegation.request
-        } else if let question = agentService.pendingQuestion {
+        } else if let question = agentService.pendingRequest {
             work?.answers.append(AgentWork.Answer(question: question.text, text: delegation.request))
             delegation.isAnswer = true
         }
@@ -476,7 +476,7 @@ final class VoiceCallService: VoiceCallServiceProtocol {
         }
     }
 
-    private static func describe(_ question: PendingQuestion) -> String {
+    private static func describe(_ question: UserRequest) -> String {
         var text = "Question for the user: \(question.text)"
         if !question.choices.isEmpty {
             text += " Choices: \(question.choices.joined(separator: " / "))."

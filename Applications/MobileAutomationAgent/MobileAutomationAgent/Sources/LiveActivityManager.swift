@@ -15,7 +15,7 @@ import Foundation
 /// app. The activity of a call therefore stays until the call ends, and its
 /// runs only update it.
 @MainActor
-final class LiveActivityManager {
+final class LiveActivityManager: UserRequestPresenter {
     private typealias ContentState = AgentActivityAttributes.ContentState
 
     private var activity: Activity<AgentActivityAttributes>?
@@ -58,7 +58,7 @@ final class LiveActivityManager {
         show()
     }
 
-    /// A run or question that is still open keeps the activity.
+    /// A run or request that is still open keeps the activity.
     func endCall() {
         guard state.isInCall else {
             return
@@ -109,10 +109,10 @@ final class LiveActivityManager {
         finishRun(dismissalPolicy: .after(.now + 30))
     }
 
-    /// The answer starts another run, or stops this.
+    /// The response starts another run, or stops this.
     ///
     /// NOTE: This has no alert, because there is a notification as well.
-    func ask(_ question: PendingQuestion) {
+    func present(_ request: UserRequest) {
         guard state.phase == .running else {
             return
         }
@@ -120,11 +120,20 @@ final class LiveActivityManager {
         state.statusText = "Question"
         state.lastUpdate = nil
         state.question = AgentActivityAttributes.Question(
-            id: question.id,
-            text: question.text,
-            choices: question.choices
+            id: request.id,
+            text: request.text,
+            choices: request.choices
         )
         show()
+    }
+
+    /// NOTE: A run that continues after the response has already replaced the
+    /// request. iOS would not start another activity for it in the background.
+    func withdraw(_ request: UserRequest) {
+        guard state.question?.id == request.id else {
+            return
+        }
+        stop()
     }
 
     func stop() {

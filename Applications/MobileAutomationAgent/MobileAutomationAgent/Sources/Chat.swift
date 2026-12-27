@@ -52,6 +52,28 @@ final class Chat {
         return append(ChatItem(turnID: turnID, isSpoken: true, content: content))
     }
 
+    func markAsDelivered(_ id: ChatItem.ID, to turnID: ChatTurn.ID? = nil) {
+        guard let (day, index) = indexOfItem(id) else {
+            return
+        }
+        days[day].items[index].isPending = false
+        if let turnID {
+            days[day].items[index].turnID = turnID
+        }
+    }
+
+    func markMessagesAsDelivered(to turnID: ChatTurn.ID) {
+        for day in days.indices {
+            for index in days[day].items.indices where days[day].items[index].turnID == turnID {
+                days[day].items[index].isPending = false
+            }
+        }
+    }
+
+    func text(of id: ChatItem.ID) -> String? {
+        indexOfItem(id).flatMap { days[$0.day].items[$0.index].message?.text }
+    }
+
     private func indexOfItem(_ id: ChatItem.ID) -> (day: Int, index: Int)? {
         for day in days.indices.reversed() {
             if let index = days[day].items.lastIndex(where: { $0.id == id }) {
@@ -72,11 +94,11 @@ final class Chat {
     }
 
     /// The newest messages, which together are not longer than `maxLength`.
-    func conversation(maxLength: Int) -> ChatPrompt.Conversation {
+    func conversation(maxLength: Int, without ids: [ChatItem.ID] = []) -> ChatPrompt.Conversation {
         var messages: [ChatItem] = []
         var length = 0
         for item in days.reversed().lazy.flatMap({ $0.items.reversed() }) {
-            guard let line = ChatPrompt.line(for: item) else {
+            guard !ids.contains(item.id), let line = ChatPrompt.line(for: item) else {
                 continue
             }
             length += line.count
@@ -129,6 +151,17 @@ final class Chat {
         }
     }
 
+    /// Keeps the pill of a turn in progress below the newest message.
+    func moveTurnToEnd(_ id: ChatTurn.ID) {
+        for day in days.indices {
+            if let index = days[day].items.lastIndex(where: { $0.isTurn(id) }) {
+                let item = days[day].items.remove(at: index)
+                append(item)
+                return
+            }
+        }
+    }
+
     func append(_ content: TurnEntry.Content, image: UIImage? = nil, to id: ChatTurn.ID) {
         let entry = TurnEntry(content: content)
         images[entry.id] = image
@@ -142,12 +175,7 @@ final class Chat {
     func discardTurn(_ id: ChatTurn.ID) {
         for day in days.indices {
             days[day].turns.removeAll { $0.id == id }
-            days[day].items.removeAll { item in
-                if case .turn = item.content {
-                    return item.turnID == id
-                }
-                return false
-            }
+            days[day].items.removeAll { $0.isTurn(id) }
             for index in days[day].items.indices where days[day].items[index].turnID == id {
                 days[day].items[index].turnID = nil
             }

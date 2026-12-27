@@ -117,7 +117,7 @@ final class LiveActivityManager: UserRequestPresenter {
             return
         }
         state.phase = .asking
-        state.statusText = "Question"
+        state.statusText = request.setupItems == nil ? "Question" : "Setup Needed"
         state.lastUpdate = nil
         state.question = AgentActivityAttributes.Question(
             id: request.id,

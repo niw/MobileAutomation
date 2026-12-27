@@ -35,8 +35,8 @@ final actor AgentToolDispatcher: ToolDispatcher {
     static let pointerMoveDelay: Duration = .milliseconds(50)
     private static let jpegQuality = 0.8
 
-    private static let missingControllerMessage = "Not executed, because the controller is not connected."
-    private static let missingCaptureMessage = "screen unavailable, because the screen capture is off"
+    private static let missingControllerMessage = "Not executed, because the controller is not connected. Call `show_setup`."
+    private static let missingCaptureMessage = "screen unavailable, because the screen capture is off. Call `show_setup`."
 
     private let device: AgentDevice
     private let ledBlinker: LEDBlinker
@@ -100,11 +100,33 @@ final actor AgentToolDispatcher: ToolDispatcher {
             return .error("invalid arguments")
         }
         await updateController()
+        if name == agentSetupToolName {
+            return await showSetup(input)
+        }
         do {
             return try await .ok(run(name: name, input: input))
         } catch {
             return .error("\(error)")
         }
+    }
+
+    /// Only checks the call. The request appears after the run has ended.
+    private func showSetup(_ input: JSONValue) async -> ToolOutput {
+        guard let items = UserRequest(setupInput: input)?.setupItems else {
+            return .error("Not shown, because `message` or `items` is missing.")
+        }
+        let isCapturing = await device.isCapturing()
+        let isReady = items.allSatisfy { item in
+            switch item {
+            case .controller: client != nil
+            case .screenCapture: isCapturing
+            case .apiKey, .assistiveTouch: false
+            }
+        }
+        guard !isReady else {
+            return .error("Not shown, because all of this is ready. Go on without it.")
+        }
+        return ToolOutput(content: "shown", endsRun: true)
     }
 
     private func updateController() async {

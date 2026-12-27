@@ -73,15 +73,18 @@ enum NotificationManager {
                 options: .authenticationRequired
             )
         }
-        actions.append(
-            UNTextInputNotificationAction(
-                identifier: replyActionIdentifier,
-                title: "Reply…",
-                options: .authenticationRequired,
-                textInputButtonTitle: "Send",
-                textInputPlaceholder: "Answer"
+        // A setup is only possible in the app.
+        if request.setupItems == nil {
+            actions.append(
+                UNTextInputNotificationAction(
+                    identifier: replyActionIdentifier,
+                    title: "Reply…",
+                    options: .authenticationRequired,
+                    textInputButtonTitle: "Send",
+                    textInputPlaceholder: "Answer"
+                )
             )
-        )
+        }
         // The titles belong to the category, so each request needs its own.
         let category = UNNotificationCategory(
             identifier: "\(requestCategoryPrefix)\(request.id.uuidString)",
@@ -94,7 +97,7 @@ enum NotificationManager {
         _ = await center.notificationCategories()
 
         let content = UNMutableNotificationContent()
-        content.title = "The agent has a question"
+        content.title = request.setupItems == nil ? "The agent has a question" : "The agent needs your help"
         content.body = request.text
         content.categoryIdentifier = category.identifier
         content.sound = isSilent ? nil : .default

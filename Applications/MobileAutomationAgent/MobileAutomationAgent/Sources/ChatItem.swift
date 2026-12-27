@@ -22,7 +22,17 @@ struct ChatItem: Identifiable, Codable {
     /// The turn that this belongs to, if any.
     var turnID: ChatTurn.ID?
     var isSpoken: Bool = false
+    /// Whether the model does not know this message yet.
+    var isPending: Bool = false
     var content: Content
+
+    /// Whether this is the pill of the turn with this ID.
+    func isTurn(_ id: ChatTurn.ID) -> Bool {
+        if case .turn = content {
+            return turnID == id
+        }
+        return false
+    }
 
     /// What this adds to the conversation. `nil` for everything else.
     var message: (speaker: String, text: String)? {

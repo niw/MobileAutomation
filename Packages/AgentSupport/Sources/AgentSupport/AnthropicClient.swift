@@ -104,7 +104,8 @@ public struct AnthropicClient: AgentClient {
         var body: [String: JSONValue] = [
             "model": .string(options.model),
             "max_tokens": .int(options.maxTokens),
-            "messages": .array(messages.map(message)),
+            // The API accepts no empty message, but the model may send one.
+            "messages": .array(messages.filter { !$0.content.isEmpty }.map(message)),
         ]
         if !system.isEmpty {
             // Also covers `tools`, which come before `system` in the prompt.

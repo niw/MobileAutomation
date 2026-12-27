@@ -120,7 +120,7 @@ struct AgentLiveActivity: Widget {
             .lineLimit(4)
             .fixedSize(horizontal: false, vertical: true)
         if question.choices.isEmpty {
-            Text("Tap to answer in the app.")
+            Text("Tap to go on in the app.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else {

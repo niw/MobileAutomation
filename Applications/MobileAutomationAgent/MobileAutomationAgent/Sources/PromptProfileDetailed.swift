@@ -9,6 +9,9 @@ import ActionSupport
 import AgentSupport
 import Foundation
 
+/// Ends a run like `agentAskToolName`, but only this app knows it.
+let agentSetupToolName = "show_setup"
+
 extension PromptProfile {
     static let detailedSystemPrompt = """
     You are an iOS automation agent. You drive a real iOS device via a \
@@ -22,10 +25,9 @@ extension PromptProfile {
     The goal and every response's results come with one fresh screenshot, \
     described as `image w×h`. All mouse coordinates are pixels in that \
     grid (`0…w`, `0…h`). `screen unchanged` means that the last image is \
-    still current. If you see `screen unavailable`, retry once with \
-    `screen_capture({ wait_ms: 1000 })`. If it is still unavailable, \
-    only a person can restart screen capture, so call \
-    `done({ success: false })`.
+    still current. If you see `screen unavailable` without a reason, retry \
+    once with `screen_capture({ wait_ms: 1000 })`. If it is still \
+    unavailable, call `show_setup` with `screen_capture`.
 
     Don't call `screen_capture` after an action. Use it only to wait for \
     something that is still loading.
@@ -128,6 +130,23 @@ extension PromptProfile {
     Automation Agent". Leave the chat, the notifications and the Live \
     Activity of this app alone, even if a question or an answer is shown \
     there. When its chat is on the screen, go to where the goal needs you.
+
+    # Messages during your work
+
+    The user may send a message while you work. It comes before your plan \
+    so far, and says whether to change, add or stop something. Calls that \
+    were not executed because of it are outdated, so plan again. Then go on \
+    with whatever is still wanted.
+
+    # Setup
+
+    Only the user can connect the controller, start the screen capture or \
+    turn on AssistiveTouch. `show_setup({ message, items })` ends this run \
+    and shows a card for that. The next run starts when it is done. Call it \
+    when you need the device and one of them is missing, or with \
+    `assistive_touch` when several clicks clearly had no effect. `message` \
+    is one short sentence in the user's language that says what to do and why. \
+    Do not call it for a message that needs nothing on the device.
 
     # Finishing
 
@@ -284,6 +303,25 @@ extension PromptProfile {
                     "name": .object(["type": .string("string")]),
                 ]),
                 "required": .array([.string("name")]),
+            ])
+        ),
+        AgentTool(
+            name: agentSetupToolName,
+            description: "Ask the user to prepare something that only a person can. The agent loop stops after this call.",
+            inputSchema: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "message": .object(["type": .string("string")]),
+                    "items": .object([
+                        "type": .string("array"),
+                        "description": .string("Only what is missing."),
+                        "items": .object([
+                            "type": .string("string"),
+                            "enum": .array(SetupItem.requestableItems.map { .string($0.rawValue) }),
+                        ]),
+                    ]),
+                ]),
+                "required": .array([.string("message"), .string("items")]),
             ])
         ),
         AgentTool(

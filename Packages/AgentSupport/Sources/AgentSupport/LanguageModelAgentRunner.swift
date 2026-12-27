@@ -17,7 +17,10 @@ import FoundationModels
 /// — it builds the session once, calls `respond` once, and surfaces tool
 /// events from inside the tool closures.
 ///
-/// The `done` and `ask` tools, and the step limit, are signalled by throwing a
+/// NOTE: A request in progress can't be changed. A message of the user is
+/// therefore a part of the next tool output, or of another `respond`.
+///
+/// Tools that end the run, and the step limit, are signalled by throwing a
 /// sentinel error inside the tool's `call(arguments:)`, which interrupts
 /// `respond` and is caught here to emit the last event.
 public struct LanguageModelAgentRunner: AgentRunner {
@@ -40,15 +43,18 @@ public struct LanguageModelAgentRunner: AgentRunner {
 
     public func run(
         goal: String,
+        inbox: AgentInbox,
         dispatcher: any ToolDispatcher
     ) -> AsyncStream<AgentEvent> {
         AsyncStream<AgentEvent> { continuation in
             let task = Task.detached {
                 await runOnce(
                     goal: goal,
+                    inbox: inbox,
                     dispatcher: dispatcher,
                     continuation: continuation
                 )
+                inbox.close()
                 continuation.finish()
             }
             continuation.onTermination = { _ in
@@ -59,6 +65,7 @@ public struct LanguageModelAgentRunner: AgentRunner {
 
     private func runOnce(
         goal: String,
+        inbox: AgentInbox,
         dispatcher: any ToolDispatcher,
         continuation: AsyncStream<AgentEvent>.Continuation
     ) async {
@@ -78,6 +85,7 @@ public struct LanguageModelAgentRunner: AgentRunner {
             fmTools = try tools.map { agentTool in
                 try DynamicAgentTool(
                     agentTool: agentTool,
+                    inbox: inbox,
                     dispatcher: dispatcher,
                     state: state,
                     continuation: continuation
@@ -100,13 +108,17 @@ public struct LanguageModelAgentRunner: AgentRunner {
         }
 
         do {
-            let response = try await session.respond(
-                to: Prompt(goal),
-                options: generationOptions
-            )
-            if !response.content.isEmpty {
-                continuation.yield(.assistantText(response.content))
-            }
+            var prompt = goal
+            repeat {
+                let response = try await session.respond(
+                    to: Prompt(prompt),
+                    options: generationOptions
+                )
+                if !response.content.isEmpty {
+                    continuation.yield(.assistantText(response.content))
+                }
+                prompt = await state.takeMessages(from: inbox, continuation: continuation)
+            } while !prompt.isEmpty || !inbox.closeIfEmpty()
             continuation.yield(
                 .finished(reason: .endTurn, summary: nil, success: nil)
             )
@@ -144,8 +156,7 @@ public struct LanguageModelAgentOptions: Sendable, Hashable {
     }
 }
 
-/// Thrown from inside `DynamicAgentTool.call` when the model invokes `done` or
-/// `ask`, or when the per-run tool-call budget is exhausted, so that
+/// Thrown from inside `DynamicAgentTool.call` when a tool ends the run, or when the per-run tool-call budget is exhausted, so that
 /// `session.respond(to:)` short-circuits instead of letting the model keep
 /// going.
 struct LanguageModelEndSignal: Error {
@@ -159,19 +170,37 @@ struct LanguageModelEndSignal: Error {
 actor LanguageModelLoopState {
     let maxSteps: Int
     private var stepCount: Int = 0
+    /// Unlike `stepCount`, this never starts over, because it identifies calls.
+    private var callCount: Int = 0
 
     init(maxSteps: Int) {
         self.maxSteps = maxSteps
     }
 
-    /// Records one tool invocation. Returns the freshly-assigned step
-    /// index, or `nil` if the budget is exhausted.
-    func bumpStep() -> Int? {
+    /// Records one tool invocation. Returns the number of the call, or `nil` if
+    /// the budget is exhausted.
+    func bumpStep(inbox: AgentInbox) -> Int? {
         stepCount += 1
-        if stepCount > maxSteps {
+        if stepCount > maxSteps, inbox.closeIfEmpty() {
             return nil
         }
-        return stepCount
+        callCount += 1
+        return callCount
+    }
+
+    /// Returns the new messages of the user for the model, or an empty string.
+    func takeMessages(
+        from inbox: AgentInbox,
+        continuation: AsyncStream<AgentEvent>.Continuation
+    ) -> String {
+        let messages = inbox.takeAll()
+        if !messages.isEmpty {
+            stepCount = 0
+        }
+        for message in messages {
+            continuation.yield(.userMessage(message))
+        }
+        return messages.map(\.prompt).joined(separator: "\n")
     }
 }
 
@@ -186,18 +215,21 @@ struct DynamicAgentTool: Tool {
     let description: String
     let parameters: GenerationSchema
 
+    let inbox: AgentInbox
     let dispatcher: any ToolDispatcher
     let state: LanguageModelLoopState
     let continuation: AsyncStream<AgentEvent>.Continuation
 
     init(
         agentTool: AgentTool,
+        inbox: AgentInbox,
         dispatcher: any ToolDispatcher,
         state: LanguageModelLoopState,
         continuation: AsyncStream<AgentEvent>.Continuation
     ) throws {
         name = agentTool.name
         description = agentTool.description
+        self.inbox = inbox
         self.dispatcher = dispatcher
         self.state = state
         self.continuation = continuation
@@ -211,42 +243,57 @@ struct DynamicAgentTool: Tool {
     }
 
     func call(arguments: GeneratedContent) async throws -> String {
-        guard let step = await state.bumpStep() else {
+        guard let step = await state.bumpStep(inbox: inbox) else {
             throw LanguageModelEndSignal(event: .stepLimitReached(state.maxSteps))
         }
         let useId = "fm_\(step)"
+        let input = GenerationSchemaConverter.toJSONValue(arguments)
+        continuation.yield(.toolUse(id: useId, name: name, input: input))
 
-        let json = GenerationSchemaConverter.toJSONValue(arguments)
-        continuation.yield(.toolUse(id: useId, name: name, input: json))
-
-        if name == agentDoneToolName {
-            let summary = json["summary"]?.stringValue ?? ""
-            let success = json["success"]?.boolValue ?? true
-            continuation.yield(
-                .toolResult(toolUseId: useId, name: name, output: .ok("acknowledged"))
-            )
-            throw LanguageModelEndSignal(
-                event: .finished(reason: .endTurn, summary: summary, success: success)
-            )
-        }
-
-        if name == agentAskToolName {
-            guard let question = AgentQuestion(input: json) else {
-                let output = ToolOutput.error(AgentQuestion.invalidMessage)
-                continuation.yield(.toolResult(toolUseId: useId, name: name, output: output))
-                return output.content
-            }
-            continuation.yield(
-                .toolResult(toolUseId: useId, name: name, output: .ok("acknowledged"))
-            )
-            throw LanguageModelEndSignal(event: .question(question))
-        }
-
-        let output = await dispatcher.dispatch(name: name, input: json)
+        let (output, ending) = await run(input)
         continuation.yield(.toolResult(toolUseId: useId, name: name, output: output))
+        if let ending {
+            throw LanguageModelEndSignal(event: ending)
+        }
+
         let observation = await dispatcher.observe()
         continuation.yield(.observation(observation))
-        return "\(output.content)\n\(observation.content)"
+        let messages = await state.takeMessages(from: inbox, continuation: continuation)
+        return [output.content, observation.content, messages]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+    }
+
+    /// Returns the output, and the last event if the run ends with this call.
+    private func run(_ input: JSONValue) async -> (output: ToolOutput, ending: AgentEvent?) {
+        let interruption = ToolOutput.error(AgentUserMessage.interruptionMessage)
+        if inbox.hasMessages {
+            return (interruption, nil)
+        }
+        let output: ToolOutput
+        let ending: AgentEvent
+        switch name {
+        case agentDoneToolName:
+            output = .ok("acknowledged")
+            ending = .finished(
+                reason: .endTurn,
+                summary: input["summary"]?.stringValue ?? "",
+                success: input["success"]?.boolValue ?? true
+            )
+        case agentAskToolName:
+            guard let question = AgentQuestion(input: input) else {
+                return (.error(AgentQuestion.invalidMessage), nil)
+            }
+            output = .ok("acknowledged")
+            ending = .question(question)
+        default:
+            output = await dispatcher.dispatch(name: name, input: input)
+            guard output.endsRun, !output.isError else {
+                return (output, nil)
+            }
+            ending = .endedByTool(name: name, input: input)
+        }
+        return inbox.closeIfEmpty() ? (output, ending) : (interruption, nil)
     }
 }
 

@@ -15,6 +15,8 @@ import VoiceSupport
 /// What happens in a run, for a voice call.
 enum AgentRunUpdate {
     case started(request: String)
+    /// The user typed this, which may be the request of the run.
+    case typed(String)
     case text(String)
     case action(String)
     case asked(UserRequest)
@@ -59,6 +61,7 @@ final class AgentService: AgentServiceProtocol {
         var id: UInt64
         var task: Task<Void, Never>
         var turnID: ChatTurn.ID
+        var inbox: AgentInbox
         var dispatcher: AgentToolDispatcher
         var ledBlinker: LEDBlinker
         /// Set when the model has called `done`.
@@ -85,6 +88,10 @@ final class AgentService: AgentServiceProtocol {
     /// Whether to connect as soon as there is a controller.
     @ObservationIgnored
     private var connectsAutomatically: Bool = true
+
+    /// Messages that came while a run was ending. They start the next one.
+    @ObservationIgnored
+    private var queuedItemIDs: [ChatItem.ID] = []
 
     @ObservationIgnored
     private var setupChangeTask: Task<Void, Never>?
@@ -280,6 +287,10 @@ final class AgentService: AgentServiceProtocol {
         if let request = requests.pending {
             return requests.respond(.text(text), to: request.id)
         }
+        if let run = activeRun {
+            send(text, to: run)
+            return true
+        }
         do {
             try startTurn(message: text)
             return true
@@ -289,14 +300,74 @@ final class AgentService: AgentServiceProtocol {
         }
     }
 
+    private func send(_ text: String, to run: ActiveRun) {
+        let message = AgentUserMessage(text: text)
+        var item = ChatItem(id: message.id, isPending: true, content: .user(text))
+        if run.inbox.append(message) {
+            item.turnID = run.turnID
+            chat.append(item)
+            chat.moveTurnToEnd(run.turnID)
+        } else {
+            chat.append(item)
+            queuedItemIDs.append(item.id)
+        }
+    }
+
+    private func startQueuedTurn() {
+        let ids = queuedItemIDs
+        guard !ids.isEmpty else {
+            return
+        }
+        queuedItemIDs = []
+        do {
+            try startTurn(
+                message: ids.compactMap(chat.text(of:)).joined(separator: "\n"),
+                origin: .queued(ids)
+            )
+        } catch {
+            for id in ids {
+                chat.markAsDelivered(id)
+            }
+            reportError(error.localizedDescription)
+        }
+    }
+
+    enum TurnOrigin {
+        case typed
+        /// The chat already has the message.
+        case spoken
+        /// The chat already has the messages.
+        case queued([ChatItem.ID])
+        /// There is no message of the user.
+        case setup
+    }
+
     /// Starts a turn in place of the current one, if any. `request` is what
-    /// `message` responds to. The chat already has a spoken message.
-    func startTurn(message: String, respondingTo request: UserRequest? = nil, isSpoken: Bool = false) throws {
+    /// `message` responds to.
+    func startTurn(message: String, respondingTo request: UserRequest? = nil, origin: TurnOrigin = .typed) throws {
         let runner = try makeRunner()
         if requests.pending == nil {
             stopRun(outcome: "Interrupted by the latest message. The last action may be incomplete.")
         }
-        let goal = goal(for: message, respondingTo: request, isSpoken: isSpoken)
+        var isSpoken = false
+        var queuedIDs: [ChatItem.ID] = []
+        switch origin {
+        case .spoken:
+            isSpoken = true
+        case .queued(let ids):
+            queuedIDs = ids
+        case .typed, .setup:
+            break
+        }
+        let goal = ChatPrompt(
+            message: message,
+            request: request,
+            isSpoken: isSpoken,
+            setup: setupDescription,
+            conversation: chat.conversation(maxLength: Configuration.conversationLength, without: queuedIDs),
+            previousTurns: chat.latestWork
+        )
+        .goal
 
         var turn = ChatTurn(request: message)
         if request != nil {
@@ -308,8 +379,11 @@ final class AgentService: AgentServiceProtocol {
             turn.continuedTurnID = lastTurn.continuedTurnID
         }
         turn.entries.append(TurnEntry(content: .message(message)))
-        if !isSpoken {
+        if case .typed = origin {
             chat.append(ChatItem(turnID: turn.id, content: .user(message)))
+        }
+        for id in queuedIDs {
+            chat.markAsDelivered(id, to: turn.id)
         }
         chat.append(turn)
         if isSpoken {
@@ -317,6 +391,10 @@ final class AgentService: AgentServiceProtocol {
         }
         isRunning = true
         onRunUpdate?(.started(request: message))
+        // `answered` has already reported a response.
+        if !isSpoken, request == nil {
+            onRunUpdate?(.typed(message))
+        }
 
         Task {
             await NotificationManager.requestAuthorizationIfNeeded()
@@ -327,6 +405,7 @@ final class AgentService: AgentServiceProtocol {
 
         let blinker = LEDBlinker()
         let dispatcher = AgentToolDispatcher(device: device, ledBlinker: blinker)
+        let inbox = AgentInbox()
         runCounter &+= 1
         let id = runCounter
         let closingTask = closingTask
@@ -335,7 +414,7 @@ final class AgentService: AgentServiceProtocol {
             guard !Task.isCancelled else {
                 return
             }
-            for await event in runner.run(goal: goal, dispatcher: dispatcher) {
+            for await event in runner.run(goal: goal, inbox: inbox, dispatcher: dispatcher) {
                 guard let self, activeRun?.id == id else {
                     return
                 }
@@ -347,24 +426,17 @@ final class AgentService: AgentServiceProtocol {
             id: id,
             task: task,
             turnID: turn.id,
+            inbox: inbox,
             dispatcher: dispatcher,
             ledBlinker: blinker
         )
     }
 
-    private func goal(for message: String, respondingTo request: UserRequest?, isSpoken: Bool) -> String {
-        ChatPrompt(
-            message: message,
-            request: request,
-            isSpoken: isSpoken,
-            setup: """
-            Controller: \(client == nil ? "not connected, so that you can't do anything on the device" : "connected")
-            Screen capture: \(screenCapture.state == .capturing ? "on" : "off, so that you can't see the screen")
-            """,
-            conversation: chat.conversation(maxLength: Configuration.conversationLength),
-            previousTurns: chat.latestWork
-        )
-        .goal
+    private var setupDescription: String {
+        """
+        Controller: \(client == nil ? "not connected, so that you can't do anything on the device" : "connected")
+        Screen capture: \(screenCapture.state == .capturing ? "on" : "off, so that you can't see the screen")
+        """
     }
 
     private var device: AgentDevice {
@@ -432,6 +504,10 @@ final class AgentService: AgentServiceProtocol {
             return
         }
         activeRun = nil
+        for id in queuedItemIDs {
+            chat.markAsDelivered(id)
+        }
+        queuedItemIDs = []
         run.task.cancel()
         let previousClosingTask = closingTask
         closingTask = Task {
@@ -454,6 +530,9 @@ final class AgentService: AgentServiceProtocol {
             turn.endDate = .now
             turn.outcome = outcome
         }
+        // A run that fails or stops does not take the remaining messages. The
+        // next one gets them with the conversation.
+        chat.markMessagesAsDelivered(to: id)
     }
 
     /// Shows the reply, which GPT-Live speaks instead during a call.
@@ -494,6 +573,8 @@ final class AgentService: AgentServiceProtocol {
         }
         onRunUpdate?(.asked(request))
         requests.present(request)
+        // The user has not seen the request when writing these.
+        startQueuedTurn()
     }
 
     private func handle(_ response: UserResponse, to request: UserRequest) {
@@ -512,7 +593,7 @@ final class AgentService: AgentServiceProtocol {
             return
         }
         do {
-            try startTurn(message: text, respondingTo: request)
+            try startTurn(message: text, respondingTo: request, origin: response == .ready ? .setup : .typed)
         } catch {
             // The request is still pending, so the user can try again.
             let message = error.localizedDescription
@@ -587,6 +668,10 @@ final class AgentService: AgentServiceProtocol {
                 image: image,
                 to: turnID
             )
+        case .userMessage(let message):
+            chat.markAsDelivered(message.id)
+            chat.append(.message(message.text), to: turnID)
+            onRunUpdate?(.typed(message.text))
         case .finished(let reason, let summary, let success):
             let success = success ?? true
             finishTurn(turnID, success: success, summary: summary)
@@ -604,6 +689,11 @@ final class AgentService: AgentServiceProtocol {
             ask(UserRequest(question), for: turnID)
         case .stepLimitReached(let limit):
             ask(UserRequest(stepLimit: limit), for: turnID)
+        case .endedByTool(_, let input):
+            guard let request = UserRequest(setupInput: input) else {
+                return
+            }
+            ask(request, for: turnID)
         case .error(let message):
             isRunning = false
             chat.append(.error(message), to: turnID)
@@ -624,16 +714,16 @@ final class AgentService: AgentServiceProtocol {
         }
         activeRun = nil
         run.ledBlinker.turnOff()
-        guard isRunning else {
-            return
+        if isRunning {
+            isRunning = false
+            let outcome = "The work ended without a result."
+            endTurn(run.turnID, state: .stopped, outcome: outcome)
+            onRunUpdate?(.stopped(outcome: outcome))
+            Task { [isInCall] in
+                await NotificationManager.notifyStopped(isSilent: isInCall)
+            }
+            liveActivity.stop()
         }
-        isRunning = false
-        let outcome = "The work ended without a result."
-        endTurn(run.turnID, state: .stopped, outcome: outcome)
-        onRunUpdate?(.stopped(outcome: outcome))
-        Task { [isInCall] in
-            await NotificationManager.notifyStopped(isSilent: isInCall)
-        }
-        liveActivity.stop()
+        startQueuedTurn()
     }
 }

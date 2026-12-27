@@ -17,6 +17,8 @@ struct UserRequest: Identifiable, Equatable {
     enum Kind: Equatable {
         case question
         case stepLimit
+        /// Goes on by itself when these are ready.
+        case setup([SetupItem])
     }
 
     var id: UUID = .init()
@@ -36,6 +38,26 @@ struct UserRequest: Identifiable, Equatable {
         choices = ["Continue", "Stop"]
     }
 
+    /// Returns `nil` if the model did not call `show_setup` as described.
+    init?(setupInput input: JSONValue) {
+        let text = input["message"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let names = (input["items"]?.arrayValue ?? []).compactMap(\.stringValue)
+        let items = SetupItem.requestableItems.filter { names.contains($0.rawValue) }
+        guard !text.isEmpty, !items.isEmpty else {
+            return nil
+        }
+        kind = .setup(items)
+        self.text = text
+        choices = []
+    }
+
+    var setupItems: [SetupItem]? {
+        if case .setup(let items) = kind {
+            return items
+        }
+        return nil
+    }
+
     /// The button of the board selects one of two choices, like the buttons in
     /// the Live Activity.
     var isAnswerableOnBoard: Bool {
@@ -50,6 +72,8 @@ struct UserRequest: Identifiable, Equatable {
         case .text(let text):
             let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return text.isEmpty ? nil : text
+        case .ready:
+            return setupItems == nil ? nil : "The setup is done. Go on."
         case .dismissed:
             return nil
         }
@@ -65,6 +89,8 @@ enum UserResponse: Equatable {
     /// An index of `UserRequest.choices`.
     case choice(Int)
     case text(String)
+    /// The setup is done.
+    case ready
     /// The user does not want to go on.
     case dismissed
 }

@@ -31,11 +31,14 @@ public struct ToolOutput: Sendable, Hashable {
     public var content: String
     public var isError: Bool
     public var image: ToolOutputImage?
+    /// Whether the run ends with this call. Ignored for an error.
+    public var endsRun: Bool
 
-    public init(content: String, isError: Bool = false, image: ToolOutputImage? = nil) {
+    public init(content: String, isError: Bool = false, image: ToolOutputImage? = nil, endsRun: Bool = false) {
         self.content = content
         self.isError = isError
         self.image = image
+        self.endsRun = endsRun
     }
 
     public static func ok(_ content: String, image: ToolOutputImage? = nil) -> ToolOutput {
@@ -52,9 +55,13 @@ public enum AgentEvent: Sendable {
     case toolUse(id: String, name: String, input: JSONValue)
     case toolResult(toolUseId: String, name: String, output: ToolOutput)
     case observation(ToolOutput)
+    /// The model gets this message of the user with its next request.
+    case userMessage(AgentUserMessage)
     case finished(reason: AgentStopReason, summary: String?, success: Bool?)
     /// The run ended, and needs an answer to go on in another one.
     case question(AgentQuestion)
+    /// The run ended, because the output of this tool had `endsRun`.
+    case endedByTool(name: String, input: JSONValue)
     /// The run ended after this number of steps without reaching the goal.
     case stepLimitReached(Int)
     case error(String)
@@ -76,9 +83,13 @@ public let agentDoneToolName = "done"
 /// Implementations decide their own concurrency model — typically a detached
 /// `Task` that feeds events into the returned `AsyncStream` and stops when the
 /// stream is cancelled.
+///
+/// Messages in `inbox` interrupt the plan of the model, but not the run. A run
+/// does not end before it has handled them.
 public protocol AgentRunner: Sendable {
     func run(
         goal: String,
+        inbox: AgentInbox,
         dispatcher: any ToolDispatcher
     ) -> AsyncStream<AgentEvent>
 }
@@ -90,8 +101,8 @@ public protocol AgentRunner: Sendable {
 ///   2. Stream a response, and dispatch each tool call as soon as it is
 ///      complete, while the rest of the response is still arriving.
 ///   3. Send the results with one observation of the outcome, and repeat until
-///      the assistant ends the turn without tools, calls `done` or `ask`, or
-///      `maxSteps` is exhausted.
+///      the assistant ends the turn without tools, calls `done`, `ask` or
+///      another tool that ends the run, or `maxSteps` is exhausted.
 public struct RemoteAgentRunner: AgentRunner {
     public var client: any AgentClient
     public var system: String
@@ -121,15 +132,18 @@ public struct RemoteAgentRunner: AgentRunner {
 
     public func run(
         goal: String,
+        inbox: AgentInbox,
         dispatcher: any ToolDispatcher
     ) -> AsyncStream<AgentEvent> {
         AsyncStream<AgentEvent> { continuation in
             let task = Task.detached {
                 await runLoop(
                     goal: goal,
+                    inbox: inbox,
                     dispatcher: dispatcher,
                     continuation: continuation
                 )
+                inbox.close()
                 continuation.finish()
             }
             continuation.onTermination = { _ in
@@ -148,6 +162,7 @@ public struct RemoteAgentRunner: AgentRunner {
     private enum Ending {
         case done(summary: String, success: Bool)
         case question(AgentQuestion)
+        case tool(name: String, input: JSONValue)
     }
 
     /// What happened to the tool calls of one response.
@@ -160,6 +175,7 @@ public struct RemoteAgentRunner: AgentRunner {
 
     private func runLoop(
         goal: String,
+        inbox: AgentInbox,
         dispatcher: any ToolDispatcher,
         continuation: AsyncStream<AgentEvent>.Continuation
     ) async {
@@ -172,12 +188,27 @@ public struct RemoteAgentRunner: AgentRunner {
             AgentMessage(role: .user, content: [.text(goal)] + Self.content(of: initialObservation))
         ]
         var interruptions = 0
+        var step = 0
 
-        for _ in 0 ..< maxSteps {
+        while true {
             if Task.isCancelled {
                 continuation.yield(.error("cancelled"))
                 return
             }
+            if step == maxSteps, inbox.closeIfEmpty() {
+                continuation.yield(.stepLimitReached(maxSteps))
+                return
+            }
+            let userMessages = inbox.takeAll()
+            if !userMessages.isEmpty {
+                // The last message is always one that the model has not got yet.
+                messages[messages.count - 1].content += userMessages.map { .text($0.prompt) }
+                for message in userMessages {
+                    continuation.yield(.userMessage(message))
+                }
+                step = 0
+            }
+            step += 1
 
             var turn = Turn()
             let response: AgentResponse?
@@ -185,6 +216,7 @@ public struct RemoteAgentRunner: AgentRunner {
                 response = try await receiveResponse(
                     to: messages,
                     turn: &turn,
+                    inbox: inbox,
                     dispatcher: dispatcher,
                     continuation: continuation
                 )
@@ -226,6 +258,8 @@ public struct RemoteAgentRunner: AgentRunner {
                     continuation.yield(.finished(reason: .endTurn, summary: summary, success: success))
                 case .question(let question):
                     continuation.yield(.question(question))
+                case .tool(let name, let input):
+                    continuation.yield(.endedByTool(name: name, input: input))
                 }
                 return
             }
@@ -243,7 +277,7 @@ public struct RemoteAgentRunner: AgentRunner {
                 return
             }
 
-            if turn.toolResults.isEmpty {
+            if turn.toolResults.isEmpty, inbox.closeIfEmpty() {
                 // Model ended the turn without invoking tools.
                 continuation.yield(
                     .finished(reason: response.stopReason, summary: nil, success: nil)
@@ -269,15 +303,14 @@ public struct RemoteAgentRunner: AgentRunner {
                 )
             )
         }
-
-        continuation.yield(.stepLimitReached(maxSteps))
     }
 
-    /// Returns `nil` as soon as the model calls `done` or `ask`, without waiting
-    /// for the rest of the response.
+    /// Returns `nil` as soon as a call ends the run, without waiting for the rest
+    /// of the response.
     private func receiveResponse(
         to messages: [AgentMessage],
         turn: inout Turn,
+        inbox: AgentInbox,
         dispatcher: any ToolDispatcher,
         continuation: AsyncStream<AgentEvent>.Continuation
     ) async throws -> AgentResponse? {
@@ -296,7 +329,7 @@ public struct RemoteAgentRunner: AgentRunner {
                 }
             case .content(.toolUse(let id, let name, let input)):
                 continuation.yield(.toolUse(id: id, name: name, input: input))
-                let output = await run(name: name, input: input, turn: &turn, dispatcher: dispatcher)
+                let output = await run(name: name, input: input, turn: &turn, inbox: inbox, dispatcher: dispatcher)
                 continuation.yield(.toolResult(toolUseId: id, name: name, output: output))
                 turn.toolResults.append(
                     .toolResult(
@@ -324,8 +357,12 @@ public struct RemoteAgentRunner: AgentRunner {
         name: String,
         input: JSONValue,
         turn: inout Turn,
+        inbox: AgentInbox,
         dispatcher: any ToolDispatcher
     ) async -> ToolOutput {
+        if inbox.hasMessages {
+            return .error(AgentUserMessage.interruptionMessage)
+        }
         if turn.hasFailed {
             return .error(Self.skippedMessage)
         }
@@ -333,6 +370,9 @@ public struct RemoteAgentRunner: AgentRunner {
             guard input.objectValue != nil else {
                 turn.hasFailed = true
                 return .error(Self.invalidDoneMessage)
+            }
+            guard inbox.closeIfEmpty() else {
+                return .error(AgentUserMessage.interruptionMessage)
             }
             turn.ending = .done(
                 summary: input["summary"]?.stringValue ?? "",
@@ -345,10 +385,20 @@ public struct RemoteAgentRunner: AgentRunner {
                 turn.hasFailed = true
                 return .error(AgentQuestion.invalidMessage)
             }
+            guard inbox.closeIfEmpty() else {
+                return .error(AgentUserMessage.interruptionMessage)
+            }
             turn.ending = .question(question)
             return .ok("acknowledged")
         }
         let output = await dispatcher.dispatch(name: name, input: input)
+        if output.endsRun, !output.isError {
+            guard inbox.closeIfEmpty() else {
+                return .error(AgentUserMessage.interruptionMessage)
+            }
+            turn.ending = .tool(name: name, input: input)
+            return output
+        }
         turn.executedCalls.append("- \(name): \(output.content)")
         turn.hasFailed = output.isError
         return output

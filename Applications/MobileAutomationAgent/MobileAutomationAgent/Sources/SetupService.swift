@@ -11,7 +11,7 @@ import Observation
 /// Knows what is ready, and which items the card in the chat shows.
 @MainActor
 @Observable
-final class SetupService {
+final class SetupService: UserRequestPresenter {
     enum PointerStatus {
         case untested
         case testing
@@ -37,6 +37,9 @@ final class SetupService {
     private let screenCapture: AnyScreenCaptureService
 
     @ObservationIgnored
+    private let requests: UserRequestCenter
+
+    @ObservationIgnored
     private var testTask: Task<Void, Never>?
 
     @ObservationIgnored
@@ -45,11 +48,13 @@ final class SetupService {
     init(
         agentService: AnyAgentService,
         screenCapture: AnyScreenCaptureService,
+        requests: UserRequestCenter = UserRequestCenter(),
         card: Card? = nil,
         pointerStatus: PointerStatus = .untested
     ) {
         self.agentService = agentService
         self.screenCapture = screenCapture
+        self.requests = requests
         self.card = card
         self.pointerStatus = pointerStatus
     }
@@ -82,12 +87,12 @@ final class SetupService {
         if !missingItems.isEmpty {
             card = Card(items: missingItems, closesAutomatically: true)
         }
-        let readyItems = Observations { [weak self] in
-            SetupItem.allCases.filter { self?.isReady($0) == true }
+        let states = Observations { [weak self] in
+            (items: SetupItem.allCases.filter { self?.isReady($0) == true }, requestID: self?.requests.pending?.id)
         }
         observationTask = Task { [weak self] in
             var isConnected: Bool?
-            for await items in readyItems {
+            for await (items, _) in states {
                 guard let self else {
                     return
                 }
@@ -113,6 +118,21 @@ final class SetupService {
         if let card, card.closesAutomatically, card.items.allSatisfy(isReady) {
             self.card = nil
         }
+        if let request = requests.pending, let items = request.setupItems, items.allSatisfy(isReady) {
+            requests.respond(.ready, to: request.id)
+        }
+    }
+
+    // MARK: - UserRequestPresenter
+
+    func present(_ request: UserRequest) {
+        // The agent asks for this because an earlier success is outdated.
+        if request.setupItems?.contains(.assistiveTouch) == true {
+            resetPointerTest()
+        }
+    }
+
+    func withdraw(_ request: UserRequest) {
     }
 
     // MARK: - Pointer

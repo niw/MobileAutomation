@@ -34,11 +34,22 @@ struct ChatView: View {
                     }
                 }
                 if let request = requests.pending {
-                    QuestionCard(request: request)
-                } else if let card = setup.card {
-                    SetupCard(items: card.items) {
-                        setup.closeCard()
+                    if let items = request.setupItems {
+                        SetupCard(
+                            title: request.text,
+                            items: items,
+                            onContinue: {
+                                requests.respond(.ready, to: request.id)
+                            },
+                            onClose: {
+                                requests.respond(.dismissed, to: request.id)
+                            }
+                        )
+                    } else {
+                        QuestionCard(request: request)
                     }
+                } else if let card = setup.card {
+                    SetupCard(items: card.items, onClose: setup.closeCard)
                 }
             }
             .padding()

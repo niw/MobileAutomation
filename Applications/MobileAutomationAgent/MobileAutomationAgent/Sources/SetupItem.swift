@@ -14,6 +14,9 @@ enum SetupItem: String, CaseIterable, Identifiable {
     case screenCapture = "screen_capture"
     case assistiveTouch = "assistive_touch"
 
+    /// What the model can ask for. It does not run without an API key.
+    static let requestableItems: [SetupItem] = [.controller, .screenCapture, .assistiveTouch]
+
     var id: String {
         rawValue
     }

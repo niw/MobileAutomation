@@ -426,7 +426,7 @@ final class VoiceCallService: VoiceCallServiceProtocol {
             try agentService.startTurn(
                 message: delegation.request,
                 respondingTo: delegation.userRequest,
-                isSpoken: true
+                origin: .spoken
             )
             currentRun?.delegationID = delegation.id
         } catch {
@@ -443,6 +443,9 @@ final class VoiceCallService: VoiceCallServiceProtocol {
         case .started(let request):
             currentRun = CurrentRun(request: request)
             lastProgressTime = nil
+        case .typed(let text):
+            lastActivityTime = .now
+            think("The user typed this to the backend, which is working on it: \(text)")
         case .text(let text), .action(let text):
             reportProgress(text)
         case .asked(let question):
@@ -460,6 +463,9 @@ final class VoiceCallService: VoiceCallServiceProtocol {
     }
 
     private static func describe(_ question: UserRequest) -> String {
+        if question.setupItems != nil {
+            return "The user has to do this in the app. The work goes on by itself afterwards: \(question.text)"
+        }
         var text = "Question for the user: \(question.text)"
         if !question.choices.isEmpty {
             text += " Choices: \(question.choices.joined(separator: " / "))."

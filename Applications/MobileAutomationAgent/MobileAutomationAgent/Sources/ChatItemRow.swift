@@ -31,6 +31,7 @@ struct ChatItemRow: View {
         switch item.content {
         case .user(let text):
             MessageBubble(text: text, isSpoken: item.isSpoken)
+                .opacity(item.isPending ? 0.5 : 1)
         case .reply(let text):
             ReplyText(text: text, isSpoken: item.isSpoken)
         case .turn:

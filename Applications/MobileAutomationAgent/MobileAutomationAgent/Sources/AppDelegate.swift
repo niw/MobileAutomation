@@ -37,8 +37,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         self.agentService = agentService
         setupService = SetupService(
             agentService: agentService.eraseToAnyAgentService(),
-            screenCapture: screenCaptureService.eraseToAnyScreenCaptureService()
+            screenCapture: screenCaptureService.eraseToAnyScreenCaptureService(),
+            requests: userRequestCenter
         )
+        userRequestCenter.add(setupService)
         let backgroundAudioManager = BackgroundAudioManager()
         self.backgroundAudioManager = backgroundAudioManager
         voiceCallService = VoiceCallService(

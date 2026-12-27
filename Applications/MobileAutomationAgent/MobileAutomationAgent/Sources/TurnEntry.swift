@@ -29,7 +29,7 @@ struct TurnEntry: Identifiable, Codable {
         guard case .toolUse(_, let name, _) = content else {
             return false
         }
-        return name != agentDoneToolName && name != agentAskToolName
+        return ![agentDoneToolName, agentAskToolName, agentSetupToolName].contains(name)
     }
 
     /// What the agent is doing, in a few words. `nil` if this does not tell.

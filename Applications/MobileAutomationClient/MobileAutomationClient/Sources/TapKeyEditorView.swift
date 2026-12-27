@@ -41,7 +41,7 @@ struct TapKeyEditorView: View {
             Section("Key") {
                 Stepper(
                     value: $working.keyUsage,
-                    in: 0 ... 127
+                    in: 0 ... 255
                 ) {
                     HStack {
                         Text("Usage")
@@ -133,6 +133,8 @@ struct TapKeyEditorView: View {
         Preset(label: "Return", systemImage: "return", usage: 0x28, modifiers: []),
         Preset(label: "Esc", systemImage: "escape", usage: 0x29, modifiers: []),
         Preset(label: "Space", systemImage: "space", usage: 0x2C, modifiers: []),
+        Preset(label: "英数", systemImage: "a.square", usage: 0x91, modifiers: []),
+        Preset(label: "かな", systemImage: "character", usage: 0x90, modifiers: []),
     ]
 
     private static let navigationPresets: [Preset] = [

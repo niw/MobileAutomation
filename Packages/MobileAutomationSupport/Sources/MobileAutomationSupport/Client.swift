@@ -402,11 +402,19 @@ public final class Client: Sendable {
     // MARK: - Keyboard (channel 0)
 
     public func pressKey(usage: UInt8) throws {
-        try sendBytes([midiNoteOn | chKeyboard, usage & 0x7F, 0x7F])
+        if usage < 0x80 {
+            try sendBytes([midiNoteOn | chKeyboard, usage, 0x7F])
+        } else {
+            try sendBytes([midiCC | chKeyboard, 0x03, usage & 0x7F])
+        }
     }
 
     public func releaseKey(usage: UInt8) throws {
-        try sendBytes([midiNoteOff | chKeyboard, usage & 0x7F, 0x00])
+        if usage < 0x80 {
+            try sendBytes([midiNoteOff | chKeyboard, usage, 0x00])
+        } else {
+            try sendBytes([midiCC | chKeyboard, 0x04, usage & 0x7F])
+        }
     }
 
     public func setModifiers(_ mask: KeyboardModifier) throws {

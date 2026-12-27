@@ -524,6 +524,15 @@ static void handle_midi_message(uint8_t status, uint8_t d1, uint8_t d2)
             eject_dirty = true;
             return;
         }
+        // A MIDI data byte has only 7 bits, so notes can't carry these usages.
+        if (cc && d1 == 3) {
+            key_press(0x80 | d2);
+            return;
+        }
+        if (cc && d1 == 4) {
+            key_release(0x80 | d2);
+            return;
+        }
         return;
     }
 #endif

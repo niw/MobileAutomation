@@ -89,12 +89,18 @@ enabled):
 | 3       | Braille        |
 | 15      | System         |
 
-On the keyboard channel, notes are HID Usage IDs and two CCs carry the rest:
+On the keyboard channel, notes are HID Usage IDs up to `0x7F`, and CCs carry the
+rest:
 
 | CC   | Meaning                                                  |
 |-----:|----------------------------------------------------------|
 | 0x01 | Modifier bitmask                                         |
 | 0x02 | Eject key: `127` presses it and `0` releases it          |
+| 0x03 | Presses the HID Usage ID `0x80` + value                  |
+| 0x04 | Releases the HID Usage ID `0x80` + value                 |
+
+The keys かな (`0x90`) and 英数 (`0x91`) of a Japanese keyboard are in the upper
+range.
 
 iOS hides the software keyboard while a hardware keyboard is connected.
 Pressing Eject toggles it. Any later key press on the HID keyboard hides it

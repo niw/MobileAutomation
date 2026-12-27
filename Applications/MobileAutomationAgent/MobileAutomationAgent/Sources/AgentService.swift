@@ -14,7 +14,6 @@ import VoiceSupport
 
 enum ConnectionState {
     case disconnected
-    case connecting
     case connected(deviceName: String)
     case failed(message: String)
 }
@@ -77,10 +76,6 @@ enum TurnEntry: Identifiable {
         }
     }
 }
-
-typealias ScreenCapture = @Sendable () async -> ScreenBitmap?
-
-typealias ScreenSettle = @Sendable (ContinuousClock.Instant) async -> Void
 
 @MainActor
 protocol AgentServiceProtocol: AnyObject, Observable {
@@ -255,13 +250,23 @@ final class AgentService: AgentServiceProtocol {
     }
 
     @ObservationIgnored
-    private let captureScreen: ScreenCapture
+    private let screenCapture: ScreenCaptureService
 
-    @ObservationIgnored
-    private let settleScreen: ScreenSettle
+    /// Downscale factor applied to every screenshot the agent sees.
+    private static let captureScale: CGFloat = 0.5
+
+    /// Lets all parts of a controller appear that was just plugged in.
+    private static let setupChangeDelay: Duration = .milliseconds(300)
 
     @ObservationIgnored
     private var client: Client?
+
+    /// Whether to connect as soon as there is a controller.
+    @ObservationIgnored
+    private var connectsAutomatically: Bool = true
+
+    @ObservationIgnored
+    private var setupChangeTask: Task<Void, Never>?
 
     @ObservationIgnored
     private var preparedRun: PreparedRun?
@@ -311,13 +316,11 @@ final class AgentService: AgentServiceProtocol {
     private let liveActivity: LiveActivityManager
 
     init(
-        captureScreen: @escaping ScreenCapture,
-        settleScreen: @escaping ScreenSettle,
+        screenCapture: ScreenCaptureService,
         requests: UserRequestCenter,
         liveActivity: LiveActivityManager
     ) {
-        self.captureScreen = captureScreen
-        self.settleScreen = settleScreen
+        self.screenCapture = screenCapture
         self.requests = requests
         self.liveActivity = liveActivity
         boardPresenter = BoardRequestPresenter(center: requests)
@@ -336,33 +339,66 @@ final class AgentService: AgentServiceProtocol {
         missingKeyProvider = isKeyMissing ? provider : nil
     }
 
-    func connect() {
-        switch connectionState {
-        case .connecting, .connected:
+    // MARK: - Controller
+
+    /// Connects whenever a controller is there, until the user disconnects.
+    func startConnectingAutomatically() {
+        guard setupChangeTask == nil, let changes = try? Client.setupChanges() else {
             return
-        case .disconnected, .failed:
-            break
         }
-        connectionState = .connecting
-        Task {
-            do {
-                let client = try Client()
-                self.client = client
-                boardPresenter.client = client
-                connectionState = .connected(deviceName: client.deviceName)
-            } catch {
-                self.client = nil
-                connectionState = .failed(message: "\(error)")
+        updateConnection()
+        setupChangeTask = Task { [weak self] in
+            for await _ in changes {
+                try? await Task.sleep(for: Self.setupChangeDelay)
+                self?.updateConnection()
             }
         }
     }
 
-    func disconnect() {
-        stopRun()
-        boardPresenter.client = nil
-        client = nil
-        connectionState = .disconnected
+    private func updateConnection() {
+        if let client, !client.isAvailable {
+            // A run goes on, and the model gets an error for its next input.
+            setClient(nil)
+        }
+        if client == nil, connectsAutomatically, let client = try? Client() {
+            setClient(client)
+        }
     }
+
+    func connect() {
+        guard client == nil else {
+            return
+        }
+        connectsAutomatically = true
+        do {
+            try setClient(Client())
+        } catch {
+            connectionState = .failed(message: Self.message(for: error))
+        }
+    }
+
+    func disconnect() {
+        connectsAutomatically = false
+        stopRun()
+        setClient(nil)
+    }
+
+    private func setClient(_ client: Client?) {
+        self.client = client
+        boardPresenter.client = client
+        connectionState = client.map { .connected(deviceName: $0.deviceName) } ?? .disconnected
+    }
+
+    private static func message(for error: any Error) -> String {
+        switch error {
+        case ClientError.destinationNotFound, ClientError.sourceNotFound:
+            "Not found. Connect the controller to this device with USB."
+        default:
+            "\(error)"
+        }
+    }
+
+    // MARK: -
 
     func clearTranscript() {
         transcript.removeAll()
@@ -463,9 +499,6 @@ final class AgentService: AgentServiceProtocol {
     /// Starts a run in place of the current one, if any. `title` is what the
     /// user sees as the goal. `work` is what this run continues, if anything.
     func startRun(goal: String, title: String, continuing work: AgentWork? = nil) throws {
-        guard case .connected = connectionState, let client else {
-            throw AgentRunError(errorDescription: "Not connected.")
-        }
         let runner = try makeRunner()
         if pendingRequest == nil {
             stopRun()
@@ -488,13 +521,8 @@ final class AgentService: AgentServiceProtocol {
         // The Live Activity goes on with this run.
         requests.withdraw()
 
-        let blinker = LEDBlinker(client: client)
-        let dispatcher = AgentToolDispatcher(
-            client: client,
-            captureScreen: captureScreen,
-            settleScreen: settleScreen,
-            ledBlinker: blinker
-        )
+        let blinker = LEDBlinker()
+        let dispatcher = AgentToolDispatcher(device: device, ledBlinker: blinker)
         runCounter &+= 1
         let id = runCounter
         let closingTask = closingTask
@@ -512,6 +540,23 @@ final class AgentService: AgentServiceProtocol {
             self?.runTaskFinished(id: id)
         }
         activeRun = ActiveRun(id: id, task: task, dispatcher: dispatcher, ledBlinker: blinker)
+    }
+
+    private var device: AgentDevice {
+        AgentDevice(
+            controller: { [weak self] in
+                self?.client
+            },
+            isCapturing: { [screenCapture] in
+                screenCapture.state == .capturing
+            },
+            captureScreen: { [screenCapture] in
+                await screenCapture.capture(scale: Self.captureScale)
+            },
+            settleScreen: { [screenCapture] start in
+                await screenCapture.settle(since: start)
+            }
+        )
     }
 
     private func makeRunner() throws -> any AgentRunner {

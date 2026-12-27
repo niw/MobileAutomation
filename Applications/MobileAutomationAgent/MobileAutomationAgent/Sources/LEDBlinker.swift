@@ -12,26 +12,35 @@ import Synchronization
 /// Toggles the dongle LED between on/off on each call to `advance()` so the
 /// physical light gives a visible heartbeat as the agent sends HID events.
 final class LEDBlinker: Sendable {
-    private let client: Client
-    private let isOn = Mutex(false)
+    private struct State {
+        var client: Client?
+        var isOn = false
+    }
 
-    init(client: Client) {
-        self.client = client
-        try? client.setLED(.off)
+    private let state = Mutex(State())
+
+    /// The connected dongle, if any.
+    var client: Client? {
+        get {
+            state.withLock { $0.client }
+        }
+        set {
+            state.withLock { $0.client = newValue }
+            turnOff()
+        }
     }
 
     func advance() {
-        let next: LEDMode = isOn.withLock { isOn in
-            isOn.toggle()
-            return isOn ? .on : .off
+        state.withLock { state in
+            state.isOn.toggle()
+            try? state.client?.setLED(state.isOn ? .on : .off)
         }
-        try? client.setLED(next)
     }
 
     func turnOff() {
-        isOn.withLock { isOn in
-            isOn = false
+        state.withLock { state in
+            state.isOn = false
+            try? state.client?.setLED(.off)
         }
-        try? client.setLED(.off)
     }
 }

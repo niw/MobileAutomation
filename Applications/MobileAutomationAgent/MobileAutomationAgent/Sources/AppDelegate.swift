@@ -11,9 +11,6 @@ import UIKit
 import UserNotifications
 
 final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationCenterDelegate {
-    /// Downscale factor applied to every screenshot the agent sees.
-    private static let captureScale: CGFloat = 0.5
-
     let screenCaptureService: ScreenCaptureService
     let userRequestCenter: UserRequestCenter
     let agentService: AgentService
@@ -24,17 +21,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
     override init() {
         let screenCaptureService = ScreenCaptureService()
         self.screenCaptureService = screenCaptureService
-        let captureScale = Self.captureScale
         let liveActivity = LiveActivityManager()
         let userRequestCenter = UserRequestCenter()
         self.userRequestCenter = userRequestCenter
         let agentService = AgentService(
-            captureScreen: {
-                await screenCaptureService.capture(scale: captureScale)
-            },
-            settleScreen: { start in
-                await screenCaptureService.settle(since: start)
-            },
+            screenCapture: screenCaptureService,
             requests: userRequestCenter,
             liveActivity: liveActivity
         )
@@ -66,6 +57,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        agentService.startConnectingAutomatically()
         Task {
             await NotificationManager.removeAllRequests()
         }

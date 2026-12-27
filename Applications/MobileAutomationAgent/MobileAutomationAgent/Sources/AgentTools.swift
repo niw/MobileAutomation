@@ -35,10 +35,14 @@ final actor AgentToolDispatcher: ToolDispatcher {
     static let pointerMoveDelay: Duration = .milliseconds(50)
     private static let jpegQuality = 0.8
 
-    private let client: Client
-    private let captureScreen: ScreenCapture
-    private let settleScreen: ScreenSettle
+    private static let missingControllerMessage = "Not executed, because the controller is not connected."
+    private static let missingCaptureMessage = "screen unavailable, because the screen capture is off"
+
+    private let device: AgentDevice
     private let ledBlinker: LEDBlinker
+
+    /// The controller at the start of the current call.
+    private var client: Client?
 
     /// The last input that the screen may still be reacting to.
     private var pendingInput: (kind: InputKind, time: ContinuousClock.Instant)?
@@ -54,14 +58,10 @@ final actor AgentToolDispatcher: ToolDispatcher {
     private var closeWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(
-        client: Client,
-        captureScreen: @escaping ScreenCapture,
-        settleScreen: @escaping ScreenSettle,
+        device: AgentDevice,
         ledBlinker: LEDBlinker
     ) {
-        self.client = client
-        self.captureScreen = captureScreen
-        self.settleScreen = settleScreen
+        self.device = device
         self.ledBlinker = ledBlinker
     }
 
@@ -99,11 +99,30 @@ final actor AgentToolDispatcher: ToolDispatcher {
         guard input.objectValue != nil else {
             return .error("invalid arguments")
         }
+        await updateController()
         do {
             return try await .ok(run(name: name, input: input))
         } catch {
             return .error("\(error)")
         }
+    }
+
+    private func updateController() async {
+        let client = await device.controller()
+        guard client !== self.client else {
+            return
+        }
+        self.client = client
+        ledBlinker.client = client
+        // Another controller has sent no keys yet.
+        needsEject = false
+    }
+
+    private func connectedController() throws -> Client {
+        guard let client else {
+            throw InputError(description: Self.missingControllerMessage)
+        }
+        return client
     }
 
     func observe() async -> ToolOutput {
@@ -116,8 +135,8 @@ final actor AgentToolDispatcher: ToolDispatcher {
         }
         try? await ejectIfNeeded()
         await settle()
-        guard let screen = await captureScreen() else {
-            return .error("screen unavailable")
+        guard let screen = await device.captureScreen() else {
+            return await .error(device.isCapturing() ? "screen unavailable" : Self.missingCaptureMessage)
         }
         let isUnchanged = screen == seenScreen
         seenScreen = screen
@@ -133,12 +152,14 @@ final actor AgentToolDispatcher: ToolDispatcher {
     }
 
     private func run(name: String, input: JSONValue) async throws -> String {
-        switch name {
-        case "screen_capture":
+        if name == "screen_capture" {
             let milliseconds = min(max(input["wait_ms"]?.intValue ?? 0, 0), 5000)
             try await Task.sleep(for: .milliseconds(milliseconds))
             return "captured"
+        }
 
+        let client = try connectedController()
+        switch name {
         case "mouse_move_to":
             guard let target = try target(from: input) else {
                 throw InputError(description: "missing `x` and `y`")
@@ -251,7 +272,7 @@ final actor AgentToolDispatcher: ToolDispatcher {
         guard let pendingInput else {
             return
         }
-        await settleScreen(pendingInput.time)
+        await device.settleScreen(pendingInput.time)
         self.pendingInput = nil
     }
 
@@ -260,7 +281,7 @@ final actor AgentToolDispatcher: ToolDispatcher {
             return
         }
         needsEject = false
-        try await client.tapEjectKey()
+        try await connectedController().tapEjectKey()
         pendingInput = (.keys, .now)
     }
 
@@ -276,7 +297,7 @@ final actor AgentToolDispatcher: ToolDispatcher {
             return
         }
         guard let seenScreen,
-              let screen = await captureScreen(),
+              let screen = await device.captureScreen(),
               screen.matches(
                   seenScreen,
                   around: target,
@@ -304,6 +325,7 @@ final actor AgentToolDispatcher: ToolDispatcher {
         // `target` is in screenshot pixels. The absolute mouse range covers the
         // full screen on each axis.
         let maxValue = Double(absoluteMouseLogicalMax)
+        let client = try connectedController()
         ledBlinker.advance()
         try client.moveAbsoluteMouse(
             x: Int((target.x / Double(seenScreen.width) * maxValue).rounded()),
@@ -314,6 +336,7 @@ final actor AgentToolDispatcher: ToolDispatcher {
     }
 
     private func tapKey(usage: UInt8, modifiers: KeyboardModifier) async throws {
+        let client = try connectedController()
         ledBlinker.advance()
         if !modifiers.isEmpty {
             try client.setModifiers(modifiers)
@@ -338,7 +361,7 @@ final actor AgentToolDispatcher: ToolDispatcher {
 
     private func type(_ text: String) async throws {
         ledBlinker.advance()
-        try await client.type(text)
+        try await connectedController().type(text)
         didSend(.keys)
     }
 

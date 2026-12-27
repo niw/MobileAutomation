@@ -273,8 +273,6 @@ struct MainView: View {
                     service.connect()
                 }
                 .buttonStyle(.borderedProminent)
-            case .connecting:
-                EmptyView()
             case .connected:
                 Button("Disconnect") {
                     service.disconnect()
@@ -293,8 +291,6 @@ struct MainView: View {
         switch service.connectionState {
         case .disconnected:
             .inactive
-        case .connecting:
-            .busy
         case .connected:
             .ready
         case .failed:
@@ -306,8 +302,6 @@ struct MainView: View {
         switch service.connectionState {
         case .disconnected:
             Text("Not connected")
-        case .connecting:
-            Text("Connecting…")
         case .connected(let name):
             Text(name)
         case .failed(let message):

@@ -166,6 +166,32 @@ public let absoluteMouseLogicalMax: Int = 16383
 /// client then fails. See `MIDIClientDispose` in `MIDIServices.h`.
 private enum SharedMIDIClient {
     private static let sharedClientRef = Mutex<MIDIClientRef?>(nil)
+    private static let setupObservers = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
+
+    static func setupChanges() throws -> AsyncStream<Void> {
+        // Without a client there are no notifications.
+        _ = try clientRef()
+        let (changes, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let id = UUID()
+        setupObservers.withLock { observers in
+            observers[id] = continuation
+        }
+        continuation.onTermination = { _ in
+            setupObservers.withLock { observers in
+                observers[id] = nil
+            }
+        }
+        return changes
+    }
+
+    private static func setupDidChange() {
+        let observers = setupObservers.withLock { observers in
+            Array(observers.values)
+        }
+        for observer in observers {
+            observer.yield()
+        }
+    }
 
     static func clientRef() throws -> MIDIClientRef {
         try sharedClientRef.withLock { sharedClientRef in
@@ -173,7 +199,11 @@ private enum SharedMIDIClient {
                 return clientRef
             }
             var clientRef = MIDIClientRef()
-            let status = MIDIClientCreateWithBlock("Client" as CFString, &clientRef, nil)
+            let status = MIDIClientCreateWithBlock("Client" as CFString, &clientRef) { notification in
+                if notification.pointee.messageID == .msgSetupChanged {
+                    setupDidChange()
+                }
+            }
             guard status == noErr else {
                 throw ClientError.clientCreateFailed(status)
             }
@@ -274,6 +304,20 @@ public final class Client: Sendable {
         MIDIPortDisconnectSource(inputPortRef, source)
         MIDIPortDispose(inputPortRef)
         MIDIPortDispose(outputPortRef)
+    }
+
+    /// Yields when a MIDI device appears or disappears. A device that appears may
+    /// take several changes until `init(deviceNameContains:)` finds all of it.
+    public static func setupChanges() throws -> AsyncStream<Void> {
+        try SharedMIDIClient.setupChanges()
+    }
+
+    /// Whether the device is still there.
+    ///
+    /// NOTE: Sending to a device that was unplugged reports no error.
+    public var isAvailable: Bool {
+        (0 ..< MIDIGetNumberOfDestinations()).contains { MIDIGetDestination($0) == destination } &&
+            (0 ..< MIDIGetNumberOfSources()).contains { MIDIGetSource($0) == source }
     }
 
     private static func findEndpoint(

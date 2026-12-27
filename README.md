@@ -257,10 +257,17 @@ would be expensive.
 
 ### Floating transcript
 
-Turn on **Floating Transcript** in **Settings** to see the last steps of the agent
-while other apps are open. A floating window appears when you leave the app during
+Turn on **Floating Transcript** in **Settings** to see what the agent does while
+other apps are open. A floating window appears when you leave the app during
 the work or a voice call. It closes when you return, or 10 seconds after the work ends.
 If you close it yourself, it only comes back after you return to the app.
+
+Choose what it shows with **Show**:
+
+- **Current Step** — what the agent does right now, in large text.
+- **Last Steps** — the last few steps in smaller text.
+
+Good to know:
 
 - The window is black in the screenshots of the agent, and it can't click what is below.
   Move the window if it is in the way, or swipe it to the edge of the screen to hide it.

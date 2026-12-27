@@ -20,17 +20,17 @@ enum PictureInPictureFrameRenderer {
     private static let scale: CGFloat = 2
 
     static func render(
-        _ content: PictureInPictureContent,
+        _ frame: PictureInPictureFrame,
         at time: CMTime
     ) throws -> CMReadySampleBuffer<CMSampleBuffer.DynamicContent> {
-        let size = PictureInPictureTranscriptView.size
+        let size = PictureInPictureFrameView.size
         var attributes = CVPixelBufferCreationAttributes(
             pixelFormatType: CVPixelFormatType(rawValue: kCVPixelFormatType_32BGRA),
             size: CVImageSize(width: Int(size.width * scale), height: Int(size.height * scale))
         )
         attributes.backing = .ioSurface
         let buffer = try CVMutablePixelBuffer(attributes)
-        let renderer = ImageRenderer(content: PictureInPictureTranscriptView(content: content))
+        let renderer = ImageRenderer(content: PictureInPictureFrameView(frame: frame))
         buffer.withUnsafeBuffer { pixelBuffer in
             draw(renderer, into: pixelBuffer)
         }

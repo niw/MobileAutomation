@@ -12,11 +12,21 @@ struct FloatingTranscriptSettingsSection: View {
     @AppStorage(Configuration.UserDefaultsKey.isFloatingTranscriptEnabled)
     private var isEnabled: Bool = Configuration.Defaults.isFloatingTranscriptEnabled
 
+    @AppStorage(Configuration.UserDefaultsKey.floatingTranscriptStyle)
+    private var style: FloatingTranscriptStyle = Configuration.Defaults.floatingTranscriptStyle
+
     var body: some View {
         Section {
             Toggle("Floating Transcript", isOn: $isEnabled)
+            if isEnabled {
+                Picker("Show", selection: $style) {
+                    ForEach(FloatingTranscriptStyle.allCases) { value in
+                        Text(value.displayName).tag(value)
+                    }
+                }
+            }
         } footer: {
-            Text("Shows the last steps of the agent in a floating window when you leave the app during its work or a voice call. The window can cover what the agent needs to see. Move it, or swipe it to the edge of the screen to hide it.")
+            Text("Shows what the agent does in a floating window when you leave the app during its work or a voice call. The window can cover what the agent needs to see. Move it, or swipe it to the edge of the screen to hide it.")
         }
     }
 }

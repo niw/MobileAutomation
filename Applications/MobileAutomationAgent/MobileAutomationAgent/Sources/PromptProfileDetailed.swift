@@ -128,7 +128,7 @@ extension PromptProfile {
 
     # Your own floating window
 
-    A small floating window of this app may show your last steps to the \
+    A small floating window of this app may show your progress to the \
     user. In screenshots it is a black rectangle, sometimes with playback \
     buttons. It does not belong to the app below it, and is not a problem. \
     Do not click it, because the click would not reach what is below. If it \

@@ -9,7 +9,7 @@ import AVKit
 import Foundation
 import Observation
 
-/// Keeps the last steps of the agent visible in a floating window while other
+/// Keeps the work of the agent visible in a floating window while other
 /// apps are open.
 ///
 /// NOTE: iOS starts the window only at the moment when the user leaves this app.
@@ -71,7 +71,7 @@ final class TranscriptPictureInPicture {
     private var closeTask: Task<Void, Never>?
 
     @ObservationIgnored
-    private var shownContent: PictureInPictureContent?
+    private var shownFrame: PictureInPictureFrame?
 
     init(
         chat: Chat,
@@ -87,6 +87,8 @@ final class TranscriptPictureInPicture {
     func updateAvailability() {
         if Configuration.isFloatingTranscriptEnabled, Self.isSupported {
             setUp()
+            // The style may be another one.
+            showFrame()
         } else {
             tearDown()
         }
@@ -194,30 +196,34 @@ final class TranscriptPictureInPicture {
                 return
             }
             updateTask = nil
-            showContent()
+            showFrame()
         }
     }
 
-    private func showContent() {
-        let content = content
-        guard content != shownContent else {
+    private var frame: PictureInPictureFrame {
+        PictureInPictureFrame(content: content, style: Configuration.floatingTranscriptStyle)
+    }
+
+    private func showFrame() {
+        let frame = frame
+        guard frame != shownFrame else {
             return
         }
-        show(content)
+        show(frame)
     }
 
-    /// Shows the content again, because iOS may drop the last frame while the
+    /// Shows the frame again, because iOS may drop the last frame while the
     /// app is in the background without a window.
     private func refresh() {
-        show(content)
+        show(frame)
     }
 
-    private func show(_ content: PictureInPictureContent) {
+    private func show(_ frame: PictureInPictureFrame) {
         guard let window else {
             return
         }
         do {
-            shownContent = try window.show(content) ? content : nil
+            shownFrame = try window.show(frame) ? frame : nil
         } catch {
             print("Error rendering the floating transcript: \(error)")
         }

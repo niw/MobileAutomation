@@ -69,6 +69,7 @@ enum Configuration {
         static let isFastModeEnabled = "agentFastModeEnabled"
         static let isVoiceCallEnabled = "voiceCallEnabled"
         static let isFloatingTranscriptEnabled = "floatingTranscriptEnabled"
+        static let floatingTranscriptStyle = "floatingTranscriptStyle"
         static let hasPointerWorked = "agentPointerWorked"
     }
 
@@ -83,6 +84,7 @@ enum Configuration {
         static let isFastModeEnabled = false
         static let isVoiceCallEnabled = false
         static let isFloatingTranscriptEnabled = false
+        static let floatingTranscriptStyle: FloatingTranscriptStyle = .currentStep
     }
 
     static var provider: AgentProvider {
@@ -168,6 +170,16 @@ enum Configuration {
             value
         } else {
             Defaults.isFloatingTranscriptEnabled
+        }
+    }
+
+    static var floatingTranscriptStyle: FloatingTranscriptStyle {
+        if let value = UserDefaults.standard.string(forKey: UserDefaultsKey.floatingTranscriptStyle),
+           let style = FloatingTranscriptStyle(rawValue: value)
+        {
+            style
+        } else {
+            Defaults.floatingTranscriptStyle
         }
     }
 

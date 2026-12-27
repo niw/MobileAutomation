@@ -72,14 +72,14 @@ final class PictureInPictureWindow: NSObject {
     }
 
     /// Returns `false` if iOS did not take the frame.
-    func show(_ content: PictureInPictureContent) throws -> Bool {
-        let frame = try PictureInPictureFrameRenderer.render(content, at: synchronizer.currentTime())
-        switch receiver.enqueueImmediately(frame) {
+    func show(_ frame: PictureInPictureFrame) throws -> Bool {
+        let sampleBuffer = try PictureInPictureFrameRenderer.render(frame, at: synchronizer.currentTime())
+        switch receiver.enqueueImmediately(sampleBuffer) {
         case .enqueued, .enqueuedWithDecodeFailures:
             return true
         case .cancelledDueToFlush, .cancelledDueToFlushRequiredToResume, .cancelledDueToError:
             receiver.flush()
-            if case .enqueued = receiver.enqueueImmediately(frame) {
+            if case .enqueued = receiver.enqueueImmediately(sampleBuffer) {
                 return true
             }
             return false

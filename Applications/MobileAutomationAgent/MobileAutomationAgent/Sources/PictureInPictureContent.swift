@@ -10,12 +10,22 @@ import Foundation
 
 /// What the floating window shows about a turn.
 ///
-/// NOTE: The window is on top of other apps and in the screenshots of the agent.
-/// It leaves out the arguments and results of tools, which can contain what the
+/// NOTE: The window is on top of other apps, where others can see it. It leaves out the arguments and results of tools, which can contain what the
 /// agent types.
 struct PictureInPictureContent: Equatable {
+    enum Action: Equatable {
+        case thinking
+        case openingApp
+        case pointing
+        case tapping
+        case scrolling
+        case typing
+        case searching
+        case looking
+    }
+
     enum Status: Equatable {
-        case running(String)
+        case running(Action, String)
         case waiting
         case succeeded
         case unsuccessful
@@ -45,6 +55,8 @@ struct PictureInPictureContent: Equatable {
     var status: Status
     /// The oldest one is the first.
     var lines: [Line]
+    /// The last thing that the agent or the user said.
+    var message: Line?
 
     init(turn: ChatTurn?) {
         guard let turn else {
@@ -53,17 +65,19 @@ struct PictureInPictureContent: Equatable {
             return
         }
         status = Self.status(of: turn)
-        lines = Array(Self.lines(of: turn).suffix(Self.maxLines))
+        let allLines = Self.lines(of: turn)
+        lines = Array(allLines.suffix(Self.maxLines))
+        message = allLines.last { $0.kind != .action }
     }
 
     private static func status(of turn: ChatTurn) -> Status {
         switch turn.state {
         case .running:
             // After the result of a tool, it is the model that takes time.
-            if case .toolUse = turn.entries.last?.content, let activity = turn.entries.last?.activity {
-                .running(activity)
+            if let entry = turn.entries.last, case .toolUse(_, let name, _) = entry.content, let activity = entry.activity {
+                .running(action(of: name), activity)
             } else {
-                .running("Thinking…")
+                .running(.thinking, "Thinking…")
             }
         case .waiting:
             .waiting
@@ -75,6 +89,27 @@ struct PictureInPictureContent: Equatable {
             .failed
         case .stopped:
             .stopped
+        }
+    }
+
+    private static func action(of toolName: String) -> Action {
+        switch toolName {
+        case "open_app":
+            .openingApp
+        case "mouse_move_to":
+            .pointing
+        case "mouse_click":
+            .tapping
+        case "mouse_scroll":
+            .scrolling
+        case "keyboard_type_text", "keyboard_tap_key", "keyboard_send_shortcut", "keyboard_toggle_software_keyboard":
+            .typing
+        case agentSearchToolName:
+            .searching
+        case "screen_capture":
+            .looking
+        default:
+            .thinking
         }
     }
 

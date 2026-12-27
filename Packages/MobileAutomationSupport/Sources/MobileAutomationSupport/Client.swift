@@ -159,13 +159,36 @@ private let ccCenter: Int = 64
 /// value, so the inclusive range is `0...16383`.
 public let absoluteMouseLogicalMax: Int = 16383
 
+/// The only MIDI client of this process, which stays until the process ends.
+///
+/// NOTE: Each `Client` could own one, but disposing the last MIDI client of an
+/// app may end the MIDI server. Every later attempt of that app to create a MIDI
+/// client then fails. See `MIDIClientDispose` in `MIDIServices.h`.
+private enum SharedMIDIClient {
+    private static let sharedClientRef = Mutex<MIDIClientRef?>(nil)
+
+    static func clientRef() throws -> MIDIClientRef {
+        try sharedClientRef.withLock { sharedClientRef in
+            if let clientRef = sharedClientRef {
+                return clientRef
+            }
+            var clientRef = MIDIClientRef()
+            let status = MIDIClientCreateWithBlock("Client" as CFString, &clientRef, nil)
+            guard status == noErr else {
+                throw ClientError.clientCreateFailed(status)
+            }
+            sharedClientRef = clientRef
+            return clientRef
+        }
+    }
+}
+
 /// Bidirectional connection to a Pico MIDI + HID Composite device.
 ///
 /// Send side maps MIDI Note / CC into HID actions on the device. Receive
 /// side decodes SysEx packets carrying Braille cell data and answers of the
 /// user, and exposes them through `brailleUpdates` and `confirmationAnswers`.
 public final class Client: Sendable {
-    private let clientRef: MIDIClientRef
     private let outputPortRef: MIDIPortRef
     private let inputPortRef: MIDIPortRef
     private let destination: MIDIEndpointRef
@@ -182,17 +205,7 @@ public final class Client: Sendable {
     public static let confirmationNumbers: ClosedRange<Int> = 1 ... 127
 
     public init(deviceNameContains matchingName: String = "pico") throws {
-        var client = MIDIClientRef()
-        let clientStatus = MIDIClientCreateWithBlock("Client" as CFString, &client, nil)
-        guard clientStatus == noErr else {
-            throw ClientError.clientCreateFailed(clientStatus)
-        }
-
-        var outputPort = MIDIPortRef()
-        let outputPortStatus = MIDIOutputPortCreate(client, "out" as CFString, &outputPort)
-        guard outputPortStatus == noErr else {
-            throw ClientError.outputPortCreateFailed(outputPortStatus)
-        }
+        let client = try SharedMIDIClient.clientRef()
 
         guard let destinationMatch = Self.findEndpoint(
             matching: matchingName,
@@ -208,6 +221,12 @@ public final class Client: Sendable {
             at: MIDIGetSource
         ) else {
             throw ClientError.sourceNotFound(matchingName)
+        }
+
+        var outputPort = MIDIPortRef()
+        let outputPortStatus = MIDIOutputPortCreate(client, "out" as CFString, &outputPort)
+        guard outputPortStatus == noErr else {
+            throw ClientError.outputPortCreateFailed(outputPortStatus)
         }
 
         let (stream, continuation) = AsyncStream<BrailleUpdate>.makeStream()
@@ -233,11 +252,11 @@ public final class Client: Sendable {
             }
         }
         guard inputPortStatus == noErr else {
+            MIDIPortDispose(outputPort)
             throw ClientError.inputPortCreateFailed(inputPortStatus)
         }
         MIDIPortConnectSource(inputPort, sourceMatch.endpoint, nil)
 
-        clientRef = client
         outputPortRef = outputPort
         inputPortRef = inputPort
         destination = destinationMatch.endpoint
@@ -255,7 +274,6 @@ public final class Client: Sendable {
         MIDIPortDisconnectSource(inputPortRef, source)
         MIDIPortDispose(inputPortRef)
         MIDIPortDispose(outputPortRef)
-        MIDIClientDispose(clientRef)
     }
 
     private static func findEndpoint(

@@ -40,6 +40,11 @@ struct QuestionRow: View {
             if !question.choices.isEmpty {
                 choices
             }
+            if question.isAnswerableOnBoard, service.isConnected {
+                Text("On the board, hold the button for “\(question.choices[0])” or press it for “\(question.choices[1])”.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             HStack(spacing: 8) {
                 TextField("Answer", text: $reply, axis: .vertical)
                     .lineLimit(1 ... 4)

@@ -29,6 +29,7 @@ struct Command: AsyncParsableCommand {
             AbsoluteScroll.self,
             AbsoluteClick.self,
             LED.self,
+            Confirm.self,
             Braille.self,
             BrailleChord.self,
             BrailleRouting.self,
@@ -285,6 +286,45 @@ extension Command {
         func run() async throws {
             let Client = try makeClient()
             try Client.setLED(mode.asLEDMode)
+        }
+    }
+
+    struct Confirm: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Wait for the button of the board. Prints 'allow' after holding it for a second, or 'deny' after a short press."
+        )
+
+        @Option(help: "Seconds to wait for the button.")
+        var timeout: Double = 30
+
+        func validate() throws {
+            guard timeout > 0 else {
+                throw ValidationError("The timeout must be more than 0 seconds.")
+            }
+        }
+
+        func run() async throws {
+            let client = try makeClient()
+            let number = Int.random(in: Client.confirmationNumbers)
+            try client.requestConfirmation(number: number)
+            let answer = await withTaskGroup(of: ConfirmationAnswer?.self) { group in
+                group.addTask {
+                    await client.confirmationAnswers.first { $0.number == number }
+                }
+                group.addTask { [timeout] in
+                    try? await Task.sleep(for: .seconds(timeout))
+                    return nil
+                }
+                let answer = await group.next() ?? nil
+                group.cancelAll()
+                return answer
+            }
+            guard let answer else {
+                try client.cancelConfirmation()
+                FileHandle.standardError.write(Data("No answer.\n".utf8))
+                throw ExitCode.failure
+            }
+            print(answer.isAllowed ? "allow" : "deny")
         }
     }
 

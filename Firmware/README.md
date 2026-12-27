@@ -49,7 +49,8 @@ make write BOARD=waveshare_rp2040_one
 The only hardware difference this firmware cares about is the on-board status
 LED: the Pico has a single green GPIO LED, while the RP2040-One has a WS2812
 RGB LED. The firmware drives whichever is present automatically via the Pico
-SDK's `pico_status_led` library, so no source changes are needed.
+SDK's `pico_status_led` library, so no source changes are needed. Only the
+RP2040-One shows colors.
 
 
 Build flags
@@ -100,8 +101,43 @@ Pressing Eject toggles it. Any later key press on the HID keyboard hides it
 again, so press Eject after typing. iOS ignores Eject while no text field is
 focused.
 
+The system channel has these CCs:
+
+| CC   | Meaning                                                  |
+|-----:|----------------------------------------------------------|
+| 0x00 | LED: `0` is off, `127` is on, anything else blinks       |
+| 0x01 | Confirmation: `1` to `127` starts one with this number, and `0` cancels it |
+
 Each mouse channel is self-contained: clicks arrive as Note On/Off and
 movement as CC, so the relative (ch 1) and absolute (ch 2) interfaces each
 report their own buttons and position with no cross-routing. The host sends
 clicks on the absolute mouse channel so the press is reported by the same
 interface that owns the visible cursor.
+
+
+Confirmation
+------------
+
+The host can ask the user to allow or deny something with the BOOTSEL button.
+Unlike anything on the screen, the host can't press it by itself.
+
+- Hold the button for a second to allow.
+- Press it shortly to deny.
+
+A button that is already held when the confirmation starts has to be released
+first. The board answers once, with this SysEx message:
+
+```
+F0 7D 02 <number> <0: allow, 1: deny> F7
+```
+
+| State                | RP2040-One       | Pico           |
+|----------------------|------------------|----------------|
+| Waiting              | Orange, blinking | Fast blinking  |
+| Button is held       | Orange           | On             |
+| Allowed              | Green for 1 s    | On for 1 s     |
+| Denied               | Red for 1 s      | Off for 1 s    |
+
+Use `mobile-automation confirm` to try it. RESET can't answer, because it restarts
+the board. Holding BOOTSEL while plugging in the board still starts the
+bootloader.

@@ -30,6 +30,12 @@ struct PendingQuestion: Identifiable, Equatable {
     var text: String
     var choices: [String]
 
+    /// The button of the board selects one of two choices, like the buttons in
+    /// the Live Activity.
+    var isAnswerableOnBoard: Bool {
+        choices.count == 2
+    }
+
     init(_ question: AgentQuestion) {
         reason = .agent
         text = question.text

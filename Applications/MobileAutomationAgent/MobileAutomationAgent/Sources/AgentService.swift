@@ -35,7 +35,8 @@ enum AgentRunUpdate {
     case action(String)
     case actionFailed(String)
     case asked(PendingQuestion)
-    /// The user answered in the app, a notification or the Live Activity.
+    /// The user answered in the app, a notification, the Live Activity or with
+    /// the board.
     case answered(question: PendingQuestion, text: String)
     /// The question needs no answer anymore.
     case dismissed
@@ -250,6 +251,12 @@ final class AgentService: AgentServiceProtocol {
         var doneInput: JSONValue?
     }
 
+    /// A question that the board waits for.
+    private struct BoardConfirmation {
+        var number: Int
+        var questionID: PendingQuestion.ID
+    }
+
     var connectionState: ConnectionState = .disconnected
     var transcript: [TurnEntry] = []
     var runState: AgentRunState = .idle
@@ -276,6 +283,17 @@ final class AgentService: AgentServiceProtocol {
 
     @ObservationIgnored
     private var client: Client?
+
+    @ObservationIgnored
+    private var boardConfirmation: BoardConfirmation?
+
+    /// The last number that was used, so that a late answer matches no other
+    /// question.
+    @ObservationIgnored
+    private var boardConfirmationNumber: Int = 0
+
+    @ObservationIgnored
+    private var boardAnswerTask: Task<Void, Never>?
 
     @ObservationIgnored
     private var preparedRun: PreparedRun?
@@ -344,6 +362,9 @@ final class AgentService: AgentServiceProtocol {
             do {
                 let client = try Client()
                 self.client = client
+                // The app may have ended during a question.
+                try? client.cancelConfirmation()
+                receiveBoardAnswers(from: client)
                 connectionState = .connected(deviceName: client.deviceName)
             } catch {
                 self.client = nil
@@ -354,6 +375,8 @@ final class AgentService: AgentServiceProtocol {
 
     func disconnect() {
         stopRun()
+        boardAnswerTask?.cancel()
+        boardAnswerTask = nil
         client = nil
         connectionState = .disconnected
     }
@@ -588,10 +611,12 @@ final class AgentService: AgentServiceProtocol {
             await NotificationManager.notifyQuestion(question, isSilent: isNotificationSilent)
         }
         liveActivity.ask(question)
+        requestBoardConfirmation(of: question)
     }
 
     private func withdraw(_ question: PendingQuestion) {
         runState = .idle
+        cancelBoardConfirmation()
         let previousTask = questionTask
         questionTask = Task {
             await previousTask?.value
@@ -625,8 +650,55 @@ final class AgentService: AgentServiceProtocol {
             Task { [isNotificationSilent] in
                 await NotificationManager.notifyError(message: message, isSilent: isNotificationSilent)
             }
+            requestBoardConfirmation(of: question)
         }
         return true
+    }
+
+    // MARK: - Board
+
+    private func requestBoardConfirmation(of question: PendingQuestion) {
+        guard question.isAnswerableOnBoard, let client else {
+            return
+        }
+        let numbers = Client.confirmationNumbers
+        boardConfirmationNumber = boardConfirmationNumber < numbers.upperBound
+            ? boardConfirmationNumber + 1
+            : numbers.lowerBound
+        do {
+            try client.requestConfirmation(number: boardConfirmationNumber)
+            boardConfirmation = BoardConfirmation(number: boardConfirmationNumber, questionID: question.id)
+        } catch {
+            // The question can still be answered everywhere else.
+            boardConfirmation = nil
+        }
+    }
+
+    private func cancelBoardConfirmation() {
+        guard boardConfirmation != nil else {
+            return
+        }
+        boardConfirmation = nil
+        try? client?.cancelConfirmation()
+    }
+
+    private func receiveBoardAnswers(from client: Client) {
+        boardAnswerTask?.cancel()
+        let answers = client.confirmationAnswers
+        boardAnswerTask = Task { [weak self] in
+            for await answer in answers {
+                self?.handle(boardAnswer: answer)
+            }
+        }
+    }
+
+    private func handle(boardAnswer: ConfirmationAnswer) {
+        guard let confirmation = boardConfirmation, confirmation.number == boardAnswer.number else {
+            return
+        }
+        // The board waits for one answer only.
+        boardConfirmation = nil
+        answer(.choice(boardAnswer.isAllowed ? 0 : 1), to: confirmation.questionID)
     }
 
     private func publish(_ update: AgentRunUpdate) {

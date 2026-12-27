@@ -1,6 +1,10 @@
 #include <string.h>
 
 #include "bsp/board.h"
+#include "hardware/gpio.h"
+#include "hardware/structs/io_qspi.h"
+#include "hardware/structs/sio.h"
+#include "hardware/sync.h"
 #include "pico/status_led.h"
 #include "pico/stdlib.h"
 #include "tusb.h"
@@ -18,6 +22,24 @@
 #define MIDI_CH_SYSTEM 15
 
 #define ABS_MOUSE_LOGICAL_MAX 16383
+
+#define BUTTON_SAMPLE_INTERVAL_MS 20
+// Holding the button for this long allows, and releasing it earlier denies.
+#define CONFIRMATION_HOLD_MS 1000
+#define CONFIRMATION_RESULT_MS 1000
+#define CONFIRMATION_BLINK_MS 125
+
+#ifdef WAVESHARE_RP2040_ONE
+// The LED of this board expects RGB, while the SDK always sends GRB.
+#define LED_COLOR(r, g, b) PICO_COLORED_STATUS_LED_COLOR_FROM_RGB(g, r, b)
+#else
+#define LED_COLOR(r, g, b) PICO_COLORED_STATUS_LED_COLOR_FROM_RGB(r, g, b)
+#endif
+
+#define LED_COLOR_DEFAULT PICO_DEFAULT_COLORED_STATUS_LED_ON_COLOR
+#define LED_COLOR_PENDING LED_COLOR(0x10, 0x06, 0x00)
+#define LED_COLOR_ALLOWED LED_COLOR(0x00, 0x10, 0x00)
+#define LED_COLOR_DENIED LED_COLOR(0x10, 0x00, 0x00)
 
 #if ENABLE_KEYBOARD
 #define REPORT_ID_KEYBOARD 1
@@ -89,6 +111,22 @@ typedef enum {
 
 static led_mode_t led_mode = LED_MODE_OFF;
 
+typedef enum {
+    CONFIRMATION_NONE = 0,
+    // The button may still be held from before the question.
+    CONFIRMATION_WAITING_FOR_RELEASE,
+    CONFIRMATION_WAITING_FOR_PRESS,
+    CONFIRMATION_PRESSED,
+    // The answer is not sent yet.
+    CONFIRMATION_ANSWERED,
+} confirmation_state_t;
+
+static confirmation_state_t confirmation_state = CONFIRMATION_NONE;
+static uint8_t confirmation_number;
+static bool confirmation_allowed;
+static bool confirmation_result_visible;
+static uint32_t confirmation_result_ms;
+
 #if ENABLE_BRAILLE
 // HID Braille output (cells written by host VoiceOver).
 static uint8_t braille_cells[BRAILLE_CELL_COUNT];
@@ -104,8 +142,9 @@ static bool braille_space_on;
 static bool braille_input_dirty;
 #endif
 
-static void led_blink_task(void);
+static void led_task(void);
 static void midi_task(void);
+static void confirmation_task(void);
 static void hid_task(void);
 #if ENABLE_BRAILLE
 static void braille_to_midi_task(void);
@@ -124,8 +163,9 @@ int main(void)
 
     while (true) {
         tud_task();
-        led_blink_task();
+        led_task();
         midi_task();
+        confirmation_task();
         hid_task();
 #if ENABLE_BRAILLE
         braille_to_midi_task();
@@ -133,12 +173,68 @@ int main(void)
     }
 }
 
-static void led_blink_task(void)
+// Call this on every pass of the main loop, because a change can take more than
+// one call.
+static void led_set(bool on, uint32_t color)
+{
+    static uint32_t current_color = LED_COLOR_DEFAULT;
+    static uint32_t last_write_ms = 0;
+
+    if (!colored_status_led_supported()) {
+        status_led_set_state(on);
+        return;
+    }
+
+    bool is_on = colored_status_led_get_state();
+    if (on == is_on && (!on || color == current_color)) {
+        return;
+    }
+    // NOTE: A WS2812 passes data that follows without a pause on to the next
+    // LED, so writing twice in a row would lose the second value.
+    uint32_t now = board_millis();
+    if (now - last_write_ms < 2) {
+        return;
+    }
+    last_write_ms = now;
+
+    if (is_on) {
+        // The SDK ignores a new color while the LED is on.
+        colored_status_led_set_state(false);
+    } else {
+        current_color = color;
+        colored_status_led_set_on_with_color(color);
+    }
+}
+
+static void led_task(void)
 {
     static uint32_t last_ms = 0;
     static bool on = false;
 
     uint32_t now = board_millis();
+
+    if (confirmation_result_visible) {
+        if (now - confirmation_result_ms < CONFIRMATION_RESULT_MS) {
+            // Without colors, only an allowed question turns the LED on.
+            led_set(confirmation_allowed || colored_status_led_supported(),
+                confirmation_allowed ? LED_COLOR_ALLOWED : LED_COLOR_DENIED);
+            return;
+        }
+        confirmation_result_visible = false;
+    }
+
+    switch (confirmation_state) {
+    case CONFIRMATION_WAITING_FOR_RELEASE:
+    case CONFIRMATION_WAITING_FOR_PRESS:
+        led_set((now / CONFIRMATION_BLINK_MS) % 2 == 0, LED_COLOR_PENDING);
+        return;
+    case CONFIRMATION_PRESSED:
+        led_set(true, LED_COLOR_PENDING);
+        return;
+    case CONFIRMATION_NONE:
+    case CONFIRMATION_ANSWERED:
+        break;
+    }
 
 #if DEBUG && ENABLE_BRAILLE
     // Toggle LED whenever a Braille Output Report arrives. Hold the new
@@ -150,33 +246,158 @@ static void led_blink_task(void)
     if (cur != last_braille_rx) {
         last_braille_rx = cur;
         on = !on;
-        status_led_set_state(on);
         flash_end_ms = now + 50;
-        return;
     }
     if (now < flash_end_ms) {
+        led_set(on, LED_COLOR_DEFAULT);
         return;
     }
 #endif
 
     switch (led_mode) {
     case LED_MODE_OFF:
-        status_led_set_state(false);
-        return;
+        on = false;
+        break;
     case LED_MODE_ON:
-        status_led_set_state(true);
-        return;
+        on = true;
+        break;
     case LED_MODE_BLINK:
+        if (now - last_ms >= 500) {
+            last_ms = now;
+            on = !on;
+        }
         break;
     }
+    led_set(on, LED_COLOR_DEFAULT);
+}
 
-    if (now - last_ms < 500) {
+// BOOTSEL pulls the chip select of the flash low, so this floats that pin for a
+// moment to read it.
+//
+// NOTE: The flash is not accessible meanwhile. This function has to be in RAM
+// and must not call or be interrupted by anything in flash.
+static bool __no_inline_not_in_flash_func(is_button_pressed)(void)
+{
+    const uint32_t ss_index = 1;
+    io_rw_32 *ctrl = &io_qspi_hw->io[ss_index].ctrl;
+
+    uint32_t interrupts = save_and_disable_interrupts();
+    hw_write_masked(ctrl,
+        GPIO_OVERRIDE_LOW << IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_LSB,
+        IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_BITS);
+    // Let the pull-up raise the pin.
+    for (volatile int i = 0; i < 1000; i++) {
+    }
+    bool pressed = !(sio_hw->gpio_hi_in & (1u << ss_index));
+    hw_write_masked(ctrl,
+        GPIO_OVERRIDE_NORMAL << IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_LSB,
+        IO_QSPI_GPIO_QSPI_SS_CTRL_OEOVER_BITS);
+    restore_interrupts(interrupts);
+
+    return pressed;
+}
+
+static void confirmation_start(uint8_t number)
+{
+    confirmation_number = number;
+    confirmation_state = CONFIRMATION_WAITING_FOR_RELEASE;
+}
+
+static void confirmation_cancel(void)
+{
+    confirmation_state = CONFIRMATION_NONE;
+}
+
+static void confirmation_answer(bool allowed)
+{
+    confirmation_allowed = allowed;
+    confirmation_state = CONFIRMATION_ANSWERED;
+    confirmation_result_visible = true;
+    confirmation_result_ms = board_millis();
+}
+
+// Send the answer to the host as a SysEx packet.
+// Format: F0 7D 02 <number> <0: allow, 1: deny> F7
+static void confirmation_send(void)
+{
+    uint8_t buf[] = {
+        0xF0,
+        0x7D,
+        0x02, // sub-command: Confirmation answer
+        confirmation_number,
+        confirmation_allowed ? 0 : 1,
+        0xF7,
+    };
+    if (tud_midi_stream_write(0, buf, sizeof(buf)) == sizeof(buf)) {
+        confirmation_state = CONFIRMATION_NONE;
+    }
+}
+
+static void confirmation_task(void)
+{
+    static uint32_t last_sample_ms = 0;
+    static uint32_t pressed_ms = 0;
+    static bool last_sample = false;
+
+    if (confirmation_state == CONFIRMATION_NONE) {
         return;
     }
-    last_ms = now;
+    if (!tud_ready()) {
+        // An answer must not arrive later, when the host wakes up.
+        if (confirmation_state != CONFIRMATION_ANSWERED) {
+            confirmation_state = CONFIRMATION_WAITING_FOR_RELEASE;
+        } else {
+            confirmation_state = CONFIRMATION_NONE;
+        }
+        return;
+    }
+    if (confirmation_state == CONFIRMATION_ANSWERED) {
+        confirmation_send();
+        return;
+    }
 
-    on = !on;
-    status_led_set_state(on);
+    uint32_t now = board_millis();
+    if (now - last_sample_ms < BUTTON_SAMPLE_INTERVAL_MS) {
+        return;
+    }
+    last_sample_ms = now;
+
+    // Two equal samples in a row count, so that the button can bounce.
+    bool pressed = is_button_pressed();
+    bool is_stable = pressed == last_sample;
+    last_sample = pressed;
+    if (!is_stable) {
+        return;
+    }
+
+    switch (confirmation_state) {
+    case CONFIRMATION_WAITING_FOR_RELEASE:
+        if (!pressed) {
+            confirmation_state = CONFIRMATION_WAITING_FOR_PRESS;
+        }
+        break;
+    case CONFIRMATION_WAITING_FOR_PRESS:
+        if (pressed) {
+            pressed_ms = now;
+            confirmation_state = CONFIRMATION_PRESSED;
+        }
+        break;
+    case CONFIRMATION_PRESSED:
+        if (!pressed) {
+            confirmation_answer(false);
+        } else if (now - pressed_ms >= CONFIRMATION_HOLD_MS) {
+            confirmation_answer(true);
+        }
+        break;
+    case CONFIRMATION_NONE:
+    case CONFIRMATION_ANSWERED:
+        break;
+    }
+}
+
+void tud_umount_cb(void)
+{
+    confirmation_cancel();
 }
 
 #if ENABLE_KEYBOARD
@@ -434,6 +655,12 @@ static void handle_midi_message(uint8_t status, uint8_t d1, uint8_t d2)
                 led_mode = LED_MODE_ON;
             } else {
                 led_mode = LED_MODE_BLINK;
+            }
+        } else if (cc && d1 == 0x01) {
+            if (d2 == 0) {
+                confirmation_cancel();
+            } else {
+                confirmation_start(d2);
             }
         }
         return;

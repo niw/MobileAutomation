@@ -35,6 +35,8 @@ target_link_libraries(firmware
     pico_stdlib
     pico_unique_id
     pico_status_led
+    hardware_gpio
+    hardware_sync
     tinyusb_device
     tinyusb_board
 )

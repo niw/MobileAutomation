@@ -125,6 +125,18 @@ public struct BrailleUpdate: Sendable {
     ]
 }
 
+/// The answer that the user gave with the button of the board.
+public struct ConfirmationAnswer: Sendable, Hashable {
+    /// The number passed to `Client.requestConfirmation(number:)`.
+    public var number: Int
+    public var isAllowed: Bool
+
+    public init(number: Int, isAllowed: Bool) {
+        self.number = number
+        self.isAllowed = isAllowed
+    }
+}
+
 // MARK: - MIDI byte helpers
 
 // MIDI status nibbles.
@@ -150,8 +162,8 @@ public let absoluteMouseLogicalMax: Int = 16383
 /// Bidirectional connection to a Pico MIDI + HID Composite device.
 ///
 /// Send side maps MIDI Note / CC into HID actions on the device. Receive
-/// side decodes SysEx packets carrying Braille cell data and exposes them
-/// through `brailleUpdates`.
+/// side decodes SysEx packets carrying Braille cell data and answers of the
+/// user, and exposes them through `brailleUpdates` and `confirmationAnswers`.
 public final class Client: Sendable {
     private let clientRef: MIDIClientRef
     private let outputPortRef: MIDIPortRef
@@ -162,6 +174,12 @@ public final class Client: Sendable {
 
     public let brailleUpdates: AsyncStream<BrailleUpdate>
     private let updatesContinuation: AsyncStream<BrailleUpdate>.Continuation
+
+    public let confirmationAnswers: AsyncStream<ConfirmationAnswer>
+    private let answersContinuation: AsyncStream<ConfirmationAnswer>.Continuation
+
+    /// The numbers that `requestConfirmation(number:)` takes.
+    public static let confirmationNumbers: ClosedRange<Int> = 1 ... 127
 
     public init(deviceNameContains matchingName: String = "pico") throws {
         var client = MIDIClientRef()
@@ -193,6 +211,7 @@ public final class Client: Sendable {
         }
 
         let (stream, continuation) = AsyncStream<BrailleUpdate>.makeStream()
+        let (answers, answersContinuation) = AsyncStream<ConfirmationAnswer>.makeStream()
         let parser = MIDIStreamParser()
 
         var inputPort = MIDIPortRef()
@@ -206,6 +225,8 @@ public final class Client: Sendable {
                 parser.feed(bytes) { message in
                     if let update = Client.decodeBrailleSysEx(message, timestamp: timestamp) {
                         continuation.yield(update)
+                    } else if let answer = Client.decodeConfirmationSysEx(message) {
+                        answersContinuation.yield(answer)
                     }
                 }
                 packet = MIDIPacketNext(&packet).pointee
@@ -224,10 +245,13 @@ public final class Client: Sendable {
         deviceName = destinationMatch.name
         brailleUpdates = stream
         updatesContinuation = continuation
+        confirmationAnswers = answers
+        self.answersContinuation = answersContinuation
     }
 
     deinit {
         updatesContinuation.finish()
+        answersContinuation.finish()
         MIDIPortDisconnectSource(inputPortRef, source)
         MIDIPortDispose(inputPortRef)
         MIDIPortDispose(outputPortRef)
@@ -278,6 +302,18 @@ public final class Client: Sendable {
             cells.append((highNibble << 4) | lowNibble)
         }
         return BrailleUpdate(timestamp: timestamp, cells: cells)
+    }
+
+    private static func decodeConfirmationSysEx(_ bytes: [UInt8]) -> ConfirmationAnswer? {
+        guard bytes.count == 6,
+              bytes[0] == 0xF0,
+              bytes[1] == 0x7D,
+              bytes[2] == 0x02,
+              bytes[4] <= 1
+        else {
+            return nil
+        }
+        return ConfirmationAnswer(number: Int(bytes[3]), isAllowed: bytes[4] == 0)
     }
 
     // MARK: - Raw send
@@ -575,6 +611,18 @@ public final class Client: Sendable {
             64
         }
         try sendBytes([midiCC | chSystem, 0x00, value])
+    }
+
+    /// Waits for the user to allow or deny something with the button of the
+    /// board. This replaces an earlier request. The answer arrives in
+    /// `confirmationAnswers` with the same `number`.
+    public func requestConfirmation(number: Int) throws {
+        precondition(Self.confirmationNumbers.contains(number))
+        try sendBytes([midiCC | chSystem, 0x01, UInt8(number)])
+    }
+
+    public func cancelConfirmation() throws {
+        try sendBytes([midiCC | chSystem, 0x01, 0])
     }
 }
 

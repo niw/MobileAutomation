@@ -163,6 +163,9 @@ swift run mobile-automation eject
 swift run mobile-automation absolute-mouse 16384 16384
 swift run mobile-automation absolute-click left
 
+# Wait for the BOOTSEL button. Hold it to allow, or press it shortly to deny.
+swift run mobile-automation confirm
+
 # Stream Braille screen-state updates (Ctrl-C to stop).
 swift run mobile-automation braille
 
@@ -172,7 +175,7 @@ swift run mobile-automation --help
 
 Available subcommands include `type`, `key`, `press`, `release`, `modifier`,
 `eject`, `mouse`, `scroll`, `click`, `absolute-mouse`, `absolute-scroll`,
-`absolute-click`, `led`, `braille`, `braille-chord`, and `braille-routing`.
+`absolute-click`, `led`, `confirm`, `braille`, `braille-chord`, and `braille-routing`.
 
 ### MobileAutomationClient
 
@@ -219,6 +222,10 @@ Steps**. It then stops, and your answer starts it again. You can answer:
 - In the notification. Touch and hold it to see the buttons.
 - In the Live Activity. In the Dynamic Island, touch and hold it.
 - By voice during a call.
+- With the BOOTSEL button of the Pico controller, if there are two choices. The LED
+  blinks while it waits. Hold the button for a second for the first choice, or press
+  it shortly for the second one. This also works while the iPhone is locked, and
+  needs the current firmware.
 
 This depends on the model, so it is no guarantee. Watch the agent when a mistake
 would be expensive.

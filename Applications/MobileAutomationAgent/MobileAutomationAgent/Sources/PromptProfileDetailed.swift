@@ -119,7 +119,10 @@ extension PromptProfile {
 
     Write in the user's language. Only a few lines are visible, so use one \
     short sentence, and shorten a long message to its main point. Give two short `choices` that say what \
-    happens, such as "Send" and "Don't Send", or none for an open question.
+    happens, such as "Send" and "Don't Send", or none for an open question. \
+    The one that goes ahead must be the first, and the one that does not \
+    must be the second, because the user may answer with a button that knows \
+    only yes and no.
 
     Never answer for the user. Leave the notifications and the Live \
     Activity of the app "Mobile Automation Agent" alone, even if a \
@@ -291,7 +294,7 @@ extension PromptProfile {
                     "question": .object(["type": .string("string")]),
                     "choices": .object([
                         "type": .string("array"),
-                        "description": .string("Two short answers, or none for an open question."),
+                        "description": .string("Two short answers, first the yes and then the no, or none for an open question."),
                         "items": .object(["type": .string("string")]),
                     ]),
                 ]),

@@ -182,7 +182,8 @@ Available subcommands include `type`, `key`, `press`, `release`, `modifier`,
 Run the Client app on the iOS device that is connected to the Pico controller. It
 discovers the board over CoreMIDI and gives you manual control:
 
-1. Connect to the device from the command palette.
+1. Plug in the Pico controller. The app connects by itself, unless you have tapped
+   **Disconnect**.
 2. Drive the device with the D-pad, key buttons, and command editors
    (type text, tap keys, toggle the software keyboard, move/scroll the
    mouse, send Braille chords and routing keys, set the LED).

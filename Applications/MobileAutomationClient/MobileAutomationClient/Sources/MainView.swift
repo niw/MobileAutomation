@@ -93,12 +93,6 @@ struct MainView: View {
                     }
                     .buttonStyle(.borderedProminent)
                 }
-            case .connecting:
-                HStack {
-                    ProgressView()
-                    Text("Connecting…")
-                    Spacer()
-                }
             case .connected(let name):
                 HStack {
                     Label {

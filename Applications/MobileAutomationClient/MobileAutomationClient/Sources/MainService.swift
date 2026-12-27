@@ -11,7 +11,6 @@ import Observation
 
 enum ConnectionState {
     case disconnected
-    case connecting
     case connected(deviceName: String)
     case failed(message: String)
 }
@@ -134,8 +133,18 @@ final class MainService: MainServiceProtocol {
 
     private static let maxLogEntries = 500
 
+    /// Lets all parts of a controller appear that was just plugged in.
+    private static let setupChangeDelay: Duration = .milliseconds(300)
+
     @ObservationIgnored
     private var client: Client?
+
+    /// Whether to connect as soon as there is a controller.
+    @ObservationIgnored
+    private var connectsAutomatically: Bool = true
+
+    @ObservationIgnored
+    private var setupChangeTask: Task<Void, Never>?
 
     @ObservationIgnored
     private var receiveTask: Task<Void, Never>?
@@ -148,31 +157,56 @@ final class MainService: MainServiceProtocol {
 
     // MARK: - Connection
 
-    func connect() {
-        switch connectionState {
-        case .connecting, .connected:
+    /// Connects whenever a controller is there, until the user disconnects.
+    func startConnectingAutomatically() {
+        guard setupChangeTask == nil, let changes = try? Client.setupChanges() else {
             return
-        case .disconnected, .failed:
-            break
         }
-        connectionState = .connecting
-        Task {
-            do {
-                let client = try Client()
-                self.client = client
-                connectionState = .connected(deviceName: client.deviceName)
-                appendLog(.info, title: "Connected", detail: client.deviceName)
-                startReceiving(from: client)
-            } catch {
-                self.client = nil
-                let message = "\(error)"
-                connectionState = .failed(message: message)
-                appendLog(.error, title: "Connect failed", detail: message)
+        updateConnection()
+        setupChangeTask = Task { [weak self] in
+            for await _ in changes {
+                try? await Task.sleep(for: Self.setupChangeDelay)
+                self?.updateConnection()
             }
         }
     }
 
+    private func updateConnection() {
+        if let client, !client.isAvailable {
+            closeConnection()
+        }
+        if client == nil, connectsAutomatically, let client = try? Client() {
+            open(client)
+        }
+    }
+
+    func connect() {
+        guard client == nil else {
+            return
+        }
+        connectsAutomatically = true
+        do {
+            try open(Client())
+        } catch {
+            let message = "\(error)"
+            connectionState = .failed(message: message)
+            appendLog(.error, title: "Connect failed", detail: message)
+        }
+    }
+
     func disconnect() {
+        connectsAutomatically = false
+        closeConnection()
+    }
+
+    private func open(_ client: Client) {
+        self.client = client
+        connectionState = .connected(deviceName: client.deviceName)
+        appendLog(.info, title: "Connected", detail: client.deviceName)
+        startReceiving(from: client)
+    }
+
+    private func closeConnection() {
         cancelRun()
         receiveTask?.cancel()
         receiveTask = nil
@@ -219,10 +253,7 @@ final class MainService: MainServiceProtocol {
     // MARK: - Run / cancel
 
     func runCommands() {
-        guard !isRunning else {
-            return
-        }
-        guard !commands.isEmpty else {
+        guard !isRunning, !commands.isEmpty else {
             return
         }
         guard let client else {

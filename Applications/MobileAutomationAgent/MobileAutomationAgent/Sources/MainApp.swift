@@ -13,10 +13,16 @@ struct MainApp: App {
     @UIApplicationDelegateAdaptor
     private var appDelegate: AppDelegate
 
+    @Environment(\.scenePhase)
+    private var scenePhase
+
     var body: some Scene {
         WindowGroup {
             MainView()
                 .appDelegateEnvironment(appDelegate: appDelegate)
+        }
+        .onChange(of: scenePhase) {
+            appDelegate.scenePhaseDidChange(to: scenePhase)
         }
     }
 }

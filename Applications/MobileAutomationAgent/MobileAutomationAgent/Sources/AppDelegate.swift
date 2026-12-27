@@ -7,6 +7,7 @@
 
 import AppIntents
 import Foundation
+import SwiftUI
 import UIKit
 import UserNotifications
 
@@ -80,9 +81,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
         return true
     }
 
-    func applicationDidEnterBackground(_ application: UIApplication) {
-        backgroundAudioManager.isInBackground = true
-        saveChat()
+    // NOTE: UIKit does not call `applicationDidEnterBackground` and
+    // `applicationWillEnterForeground`, because this app uses scenes.
+    func scenePhaseDidChange(to scenePhase: ScenePhase) {
+        let isInBackground = scenePhase == .background
+        backgroundAudioManager.isInBackground = isInBackground
+        if isInBackground {
+            saveChat()
+        }
     }
 
     private func saveChat() {
@@ -92,10 +98,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate, UNUserNotificationC
             await chat.flush()
             application.endBackgroundTask(identifier)
         }
-    }
-
-    func applicationWillEnterForeground(_ application: UIApplication) {
-        backgroundAudioManager.isInBackground = false
     }
 
     nonisolated func userNotificationCenter(

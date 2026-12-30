@@ -69,6 +69,7 @@ static uint8_t kbd_keys[6];
 static bool kbd_dirty;
 static bool eject_pressed;
 static bool eject_dirty;
+static bool eject_tap_pending;
 #endif
 
 #if ENABLE_MOUSE
@@ -144,7 +145,7 @@ static bool braille_input_dirty;
 
 static void led_task(void);
 static void midi_task(void);
-static void confirmation_task(void);
+static void button_task(void);
 static void hid_task(void);
 #if ENABLE_BRAILLE
 static void braille_to_midi_task(void);
@@ -165,7 +166,7 @@ int main(void)
         tud_task();
         led_task();
         midi_task();
-        confirmation_task();
+        button_task();
         hid_task();
 #if ENABLE_BRAILLE
         braille_to_midi_task();
@@ -333,16 +334,26 @@ static void confirmation_send(void)
     }
 }
 
-static void confirmation_task(void)
+static void button_task(void)
 {
     static uint32_t last_sample_ms = 0;
     static uint32_t pressed_ms = 0;
     static bool last_sample = false;
+    bool ready = tud_ready();
 
-    if (confirmation_state == CONFIRMATION_NONE) {
+#if ENABLE_KEYBOARD
+    // A press used for confirmation must not also tap Eject, even if the
+    // question is cancelled while the button is down.
+    static bool eject_armed = false;
+    if (confirmation_state != CONFIRMATION_NONE || !ready) {
+        eject_armed = false;
+        eject_tap_pending = false;
+    }
+#endif
+    if (confirmation_state == CONFIRMATION_NONE && (!ENABLE_KEYBOARD || !ready)) {
         return;
     }
-    if (!tud_ready()) {
+    if (!ready) {
         // An answer must not arrive later, when the host wakes up.
         if (confirmation_state != CONFIRMATION_ANSWERED) {
             confirmation_state = CONFIRMATION_WAITING_FOR_RELEASE;
@@ -390,6 +401,13 @@ static void confirmation_task(void)
         }
         break;
     case CONFIRMATION_NONE:
+#if ENABLE_KEYBOARD
+        if (pressed && eject_armed && !eject_pressed) {
+            eject_tap_pending = true;
+        }
+        eject_armed = !pressed;
+#endif
+        break;
     case CONFIRMATION_ANSWERED:
         break;
     }
@@ -681,7 +699,7 @@ static bool any_output_dirty(void)
 {
     return false
 #if ENABLE_KEYBOARD
-        || kbd_dirty || eject_dirty
+        || kbd_dirty || eject_dirty || eject_tap_pending
 #endif
 #if ENABLE_MOUSE
         || mouse_dirty
@@ -750,6 +768,15 @@ static void braille_to_midi_task(void)
 }
 #endif
 
+#if ENABLE_KEYBOARD
+static bool send_eject(bool pressed)
+{
+    uint8_t buf[1] = { pressed ? CONSUMER_EJECT : 0x00 };
+    return tud_hid_n_ready(HID_INSTANCE_KEYBOARD)
+        && tud_hid_n_report(HID_INSTANCE_KEYBOARD, REPORT_ID_CONSUMER, buf, sizeof(buf));
+}
+#endif
+
 static void hid_task(void)
 {
 #if ENABLE_KEYBOARD
@@ -766,11 +793,12 @@ static void hid_task(void)
         tud_hid_n_keyboard_report(HID_INSTANCE_KEYBOARD, REPORT_ID_KEYBOARD,
             kbd_modifiers, kc);
         kbd_dirty = false;
-    } else if (eject_dirty && tud_hid_n_ready(HID_INSTANCE_KEYBOARD)) {
-        uint8_t buf[1] = { eject_pressed ? CONSUMER_EJECT : 0x00 };
-        tud_hid_n_report(HID_INSTANCE_KEYBOARD, REPORT_ID_CONSUMER, buf,
-            sizeof(buf));
-        eject_dirty = false;
+    } else if (eject_dirty) {
+        eject_dirty = !send_eject(eject_pressed);
+    } else if (eject_tap_pending && send_eject(true)) {
+        // Release on the next report, once the endpoint is ready again.
+        eject_tap_pending = false;
+        eject_dirty = true;
     }
 #endif
 

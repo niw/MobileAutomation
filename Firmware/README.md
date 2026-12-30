@@ -103,9 +103,10 @@ The keys かな (`0x90`) and 英数 (`0x91`) of a Japanese keyboard are in the u
 range.
 
 iOS hides the software keyboard while a hardware keyboard is connected.
-Pressing Eject toggles it. Any later key press on the HID keyboard hides it
-again, so press Eject after typing. iOS ignores Eject while no text field is
-focused.
+When no confirmation is pending, press BOOTSEL to send Eject and toggle the
+software keyboard. Holding the button toggles it only once. Any later key
+press on the HID keyboard hides it again, so press BOOTSEL after typing.
+iOS ignores Eject while no text field is focused.
 
 The system channel has these CCs:
 

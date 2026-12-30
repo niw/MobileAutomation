@@ -142,6 +142,12 @@ device you are controlling:
 Enable VoiceOver and/or AssistiveTouch depending on which roles you intend
 to use.
 
+### Software keyboard
+
+With a text field focused, press the Pico controller's BOOTSEL button to show
+or hide the iOS software keyboard. While a confirmation is pending, the
+button only answers the question.
+
 ### Client CLI
 
 Run the CLI with a subcommand. On launch it locates the first CoreMIDI
